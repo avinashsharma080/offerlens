@@ -56,8 +56,11 @@ src/offerlens/
   ingest.py          PDF/text -> numbered lines (password PDFs supported)
   schemas.py         what the extractor must fill (ExtractedCTC, OfferTerms)
   validate.py        deterministic checks + feedback for retries
+  critic.py          citation checker: is each quote really in the letter?
   agents/
     extraction.py    LangGraph: extract <-> validate loop
+    clauses.py       LangGraph: clause analyst <-> citation critic loop
+    offer.py         parent graph: both agents in parallel, then merge
   evals/
     extraction.py    python -m offerlens.evals.extraction: score vs answer key
   samples.py         answer key for the sample letters
@@ -83,11 +86,25 @@ START -> extract -> validate --ok-----------------> END
 - Eval on 3 sample letters (`python -m offerlens.evals.extraction`): 100% field accuracy
   with `groq/openai/gpt-oss-120b`, 3 runs in a row.
 
+## Full analysis graph (Phase 2)
+```
+          +--> extract_ctc    (Phase 1 subgraph) ----+
+START ----+                                          +--> merge --> END
+          +--> review_clauses (analyze <-> critic) --+
+```
+- Both branches run **in parallel**; `merge` waits for both and adds deterministic
+  "not stated" checks.
+- **Every finding must quote the letter.** The critic (`critic.py`, plain code) finds each
+  quote in the text (tolerating OCR typos and line breaks) and recomputes its line number.
+  Unverifiable findings are sent back once, then **dropped, never shown**.
+- Eval (`python -m offerlens.evals.clauses`): 100% recall of must-flag issues, 0 invented
+  red flags, 0 dropped citations on the 3 sample letters.
+
 ## Roadmap
 - [x] Project setup, provider switch
 - [x] CTC / tax calculator tools + tests
 - [x] Offer letter extraction agent + validation loop + eval
-- [ ] Clause-risk agent with citations + critic loop
+- [x] Clause-risk agent with citations + critic loop + eval
 - [ ] Multi-offer comparison + priority interview (human-in-the-loop)
 - [ ] Payslip parser (incl. password-protected PDFs)
 - [ ] Streamlit UI, evals, Langfuse tracing

@@ -102,6 +102,50 @@ class OfferTerms(BaseModel):
     annual_leave_days: int | None = Field(None, description="Only if a number is stated")
 
 
+FindingKind = Literal["red_flag", "caution", "positive", "missing_info"]
+Topic = Literal[
+    "joining_bonus_clawback",
+    "service_bond",
+    "non_compete",
+    "non_solicit",
+    "notice_period",
+    "probation",
+    "variable_pay",
+    "esop",
+    "leave",
+    "insurance_benefits",
+    "work_mode_location",
+    "termination",
+    "salary_structure",
+    "other",
+]
+
+
+class Finding(BaseModel):
+    kind: FindingKind = Field(
+        description="red_flag: can cost the candidate money or freedom. caution: worth "
+        "understanding or negotiating. positive: genuinely favourable. missing_info: something "
+        "important the letter does not state."
+    )
+    topic: Topic
+    title: str = Field(description="Short headline, max 8 words")
+    explanation: str = Field(description="Why it matters to the candidate, 1-2 plain sentences")
+    quote: str | None = Field(
+        None,
+        description="REQUIRED unless kind is missing_info: the exact words from the letter "
+        "(5-40 words, copied, not paraphrased) that support this finding.",
+    )
+    line: int | None = Field(None, description="Line number (from L<n>:) where the quote starts")
+    ask_hr: str | None = Field(
+        None, description="Optional: a specific question to ask or change to negotiate"
+    )
+
+
+class ClauseReview(BaseModel):
+    findings: list[Finding] = Field(description="At most 10, most important first")
+    summary: str = Field(description="One or two sentences: overall, how candidate-friendly is it?")
+
+
 class OfferExtraction(BaseModel):
     ctc: ExtractedCTC
     terms: OfferTerms

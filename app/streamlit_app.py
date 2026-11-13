@@ -10,7 +10,8 @@ from pathlib import Path
 import streamlit as st
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-from offerlens.agents.extraction import ExtractionFailed, ExtractionResult, run_extraction
+from offerlens.agents.extraction import ExtractionResult
+from offerlens.agents.offer import OfferAnalysis, analyze_offer
 from offerlens.config import get_settings
 from offerlens.ingest import IngestError, from_text, load_document, load_path
 from offerlens.samples import SAMPLE_FILES, SAMPLE_OFFERS
@@ -20,14 +21,17 @@ from offerlens.usage import summary
 st.set_page_config(page_title="OfferLens", page_icon="📄", layout="wide")
 settings = get_settings()
 if "analyses" not in st.session_state:
-    st.session_state.analyses = {}  # offer name -> ExtractionResult
+    st.session_state.analyses = {}  # offer name -> OfferAnalysis
 else:
     # Results saved before a code reload are instances of the OLD classes (missing new
-    # fields). Round-trip them through the current schema so new fields get defaults.
-    st.session_state.analyses = {
-        name: ExtractionResult.model_validate(res.model_dump())
-        for name, res in st.session_state.analyses.items()
-    }
+    # fields). Round-trip them through the current schema; drop any that no longer fit.
+    fresh = {}
+    for name, res in st.session_state.analyses.items():
+        try:
+            fresh[name] = OfferAnalysis.model_validate(res.model_dump())
+        except Exception:  # noqa: BLE001, S112 - stale result from an older app version
+            continue  # dropped; the user can re-analyze
+    st.session_state.analyses = fresh
 
 CTC_LABELS = {
     "basic": "Basic",
@@ -62,7 +66,9 @@ TERM_LABELS = {
 
 def all_offers() -> dict[str, CTCBreakdown]:
     """Analysed offers first, then the built-in samples."""
-    analysed = {name: res.ctc for name, res in st.session_state.analyses.items()}
+    analysed = {
+        name: a.ctc.ctc for name, a in st.session_state.analyses.items() if a.ctc is not None
+    }
     merged = {**analysed, **SAMPLE_OFFERS}
     # Streamlit's hot reload can leave objects built by not-yet-reloaded modules (old class
     # versions); re-validating gives every offer the current fields.
@@ -73,6 +79,70 @@ def md_table(rows: list[tuple[str, str]], head: tuple[str, str]) -> str:
     lines = [f"| {head[0]} | {head[1]} |", "|---|---|"]
     lines += [f"| {k} | {v} |" for k, v in rows]
     return "\n".join(lines)
+
+
+KIND_STYLE = {
+    "red_flag": ("🚩", "Red flags"),
+    "caution": ("⚠️", "Worth checking"),
+    "missing_info": ("❓", "Not stated in the letter"),
+    "positive": ("✅", "In your favour"),
+}
+
+
+def show_salary(res: ExtractionResult, personal: PersonalInputs) -> None:
+    for w in res.report.warnings:
+        st.info(w)
+
+    ctc_rows = [(lbl, inr(getattr(res.ctc, f))) for f, lbl in CTC_LABELS.items()
+                if getattr(res.ctc, f)]
+    ctc_rows.append(("**Sum of components**", f"**{inr(res.ctc.computed_ctc)}**"))
+    if res.ctc.stated_ctc:
+        ctc_rows.append(("**CTC in letter**", f"**{inr(res.ctc.stated_ctc)}**"))
+
+    term_rows = []
+    for f, lbl in TERM_LABELS.items():
+        v = getattr(res.extraction.terms, f)
+        if v is None or v == "unspecified":
+            continue
+        term_rows.append((lbl, inr(v) if f == "service_bond_amount" else str(v)))
+
+    col_a, col_b = st.columns(2)
+    col_a.markdown(md_table(ctc_rows, ("Component (annual)", "₹")))
+    col_b.markdown(md_table(term_rows, ("Term", "Value")) if term_rows else "_No terms found_")
+
+    r = compute_in_hand(res.ctc, personal)
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Monthly in-hand", inr(r.monthly_in_hand))
+    m2.metric("First-year take-home", inr(r.first_year_take_home))
+    m3.metric(f"Tax ({r.regime} regime)", inr(r.annual_tax_total))
+
+    if res.extraction.notes:
+        st.markdown("**Agent notes**\n" + "\n".join(f"- {n}" for n in res.extraction.notes))
+
+
+def show_clauses(analysis: OfferAnalysis) -> None:
+    st.markdown("### Clause review")
+    if analysis.summary:
+        st.caption(analysis.summary)
+    if not analysis.findings:
+        st.info("No clause findings.")
+    for kind, (icon, heading) in KIND_STYLE.items():
+        group = [f for f in analysis.findings if f.kind == kind]
+        if not group:
+            continue
+        st.markdown(f"**{icon} {heading} ({len(group)})**")
+        for f in group:
+            with st.container(border=True):
+                st.markdown(f"**{f.title}** — {f.explanation}")
+                if f.quote:
+                    st.markdown(f"> *L{f.line}:* “{f.quote}”")
+                if f.ask_hr:
+                    st.caption(f"💬 Ask HR: {f.ask_hr}")
+    if analysis.dropped:
+        st.caption(
+            f"{len(analysis.dropped)} finding(s) hidden because their quotes couldn't be "
+            "found in the letter (the agent may have made them up)."
+        )
 
 
 def inr(x: float) -> str:
@@ -166,31 +236,34 @@ with tab_an:
             st.error(str(e))
 
         if doc is not None:
-            with st.status("Extraction agent running…", expanded=True) as status:
+            with st.status("Two agents running in parallel: salary + clauses…",
+                           expanded=True) as status:
                 try:
-                    res = run_extraction(doc, on_step=status.write)
-                except ExtractionFailed as e:
-                    status.update(label="Extraction failed", state="error")
-                    st.error(str(e))
+                    analysis = analyze_offer(doc, on_step=status.write)
                 except Exception as e:  # noqa: BLE001 - provider/budget errors shown in UI
-                    status.update(label="Extraction failed", state="error")
+                    status.update(label="Analysis failed", state="error")
                     st.error(f"{type(e).__name__}: {e}")
                 else:
-                    label = f"Done in {res.attempts} attempt(s)"
+                    res = analysis.ctc
+                    review = res is None or res.needs_review
                     status.update(
-                        label=label + (" — needs your review" if res.needs_review else ""),
-                        state="error" if res.needs_review else "complete",
+                        label="Done" + (" — salary needs your review" if review else ""),
+                        state="error" if review else "complete",
                         expanded=False,
                     )
-                    name = res.extraction.terms.company_name or Path(doc.source).stem
-                    st.session_state.analyses[name] = res
+                    company = res.extraction.terms.company_name if res else None
+                    name = company or Path(doc.source).stem
+                    st.session_state.analyses[name] = analysis
                     st.session_state.last_analysis = name
 
     last = st.session_state.get("last_analysis")
     if last in st.session_state.analyses:
-        res: ExtractionResult = st.session_state.analyses[last]
+        analysis: OfferAnalysis = st.session_state.analyses[last]
+        res = analysis.ctc
         st.subheader(last)
-        if res.needs_review:
+        if res is None:
+            st.error(f"Salary extraction failed: {analysis.ctc_error} Clause review is below.")
+        elif res.needs_review:
             st.warning(
                 f"The numbers still didn't add up after {res.attempts} attempts. Check them "
                 "against the letter in the 'CTC → In-hand' tab:\n\n- "
@@ -199,38 +272,12 @@ with tab_an:
         else:
             st.success(f"Breakup verified: it adds up to the CTC in the letter "
                        f"({res.attempts} attempt(s)).")
-        for w in res.report.warnings:
-            st.info(w)
-
-        ctc_rows = [(lbl, inr(getattr(res.ctc, f))) for f, lbl in CTC_LABELS.items()
-                    if getattr(res.ctc, f)]
-        ctc_rows.append(("**Sum of components**", f"**{inr(res.ctc.computed_ctc)}**"))
-        if res.ctc.stated_ctc:
-            ctc_rows.append(("**CTC in letter**", f"**{inr(res.ctc.stated_ctc)}**"))
-
-        terms = res.extraction.terms
-        term_rows = []
-        for f, lbl in TERM_LABELS.items():
-            v = getattr(terms, f)
-            if v is None or v == "unspecified":
-                continue
-            term_rows.append((lbl, inr(v) if f == "service_bond_amount" else str(v)))
-
-        col_a, col_b = st.columns(2)
-        col_a.markdown(md_table(ctc_rows, ("Component (annual)", "₹")))
-        col_b.markdown(md_table(term_rows, ("Term", "Value")) if term_rows else "_No terms found_")
-
-        r = compute_in_hand(res.ctc, personal)
-        m1, m2, m3 = st.columns(3)
-        m1.metric("Monthly in-hand", inr(r.monthly_in_hand))
-        m2.metric("First-year take-home", inr(r.first_year_take_home))
-        m3.metric(f"Tax ({r.regime} regime)", inr(r.annual_tax_total))
-
-        if res.extraction.notes:
-            st.markdown("**Agent notes**\n" + "\n".join(f"- {n}" for n in res.extraction.notes))
+        if res is not None:
+            show_salary(res, personal)
+        show_clauses(analysis)
         st.caption(f"'{last}' is now available in the calculator and comparison tabs.")
         with st.expander("Agent log"):
-            st.code("\n".join(res.log))
+            st.code("\n".join(analysis.log))
 
 # ---------------- calculator ----------------
 with tab_calc:
@@ -291,7 +338,7 @@ with tab_calc:
 with tab_cmp:
     st.caption("Same assumptions (sidebar) applied to every offer.")
     offers = all_offers()
-    analysed = list(st.session_state.analyses)
+    analysed = [n for n, a in st.session_state.analyses.items() if a.ctc is not None]
     chosen = st.multiselect(
         "Offers to compare",
         list(offers),
