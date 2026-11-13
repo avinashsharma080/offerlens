@@ -1,0 +1,111 @@
+"""What the extraction agent must fill in from an offer letter.
+
+Rules baked into the schema (and repeated in the prompt):
+- Copy numbers exactly as written. The LLM never converts monthly -> annual; code does.
+- None means "not mentioned in the letter". Never guess, never default to 0.
+"""
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from offerlens.tools.salary import CTCBreakdown
+
+
+class ExtractedCTC(BaseModel):
+    amounts_period: Literal["annual", "monthly"] = Field(
+        description="Period of the salary-breakup amounts you copied (basic, HRA, special "
+        "allowance, other allowances, PF, gratuity). If the table has BOTH monthly and annual "
+        "columns, copy the annual column and set 'annual'."
+    )
+    basic: float | None = Field(None, description="Basic salary, as written")
+    hra: float | None = Field(None, description="House Rent Allowance, as written")
+    special_allowance: float | None = Field(
+        None, description="Special / flexi / supplementary allowance, as written"
+    )
+    other_allowances: float | None = Field(
+        None, description="Sum of any other fixed allowances paid in salary, as written"
+    )
+    employer_pf: float | None = Field(None, description="Employer's PF contribution, as written")
+    employee_pf_in_ctc: float | None = Field(
+        None,
+        description="ONLY if the CTC table lists the EMPLOYEE's own PF contribution as a "
+        "separate line that counts towards the CTC total, as written. Otherwise null.",
+    )
+    gratuity: float | None = Field(None, description="Gratuity, as written")
+
+    insurance_annual: float | None = Field(
+        None, description="Employer-paid insurance premium per year (only if a rupee amount)"
+    )
+    variable_pay_annual: float | None = Field(
+        None, description="Target performance bonus / variable pay per year"
+    )
+    joining_bonus: float | None = Field(None, description="One-time joining / sign-on bonus")
+    esop_annual_value: float | None = Field(
+        None, description="Stated rupee value of stock grants per year, if given"
+    )
+    stated_ctc_annual: float | None = Field(
+        None,
+        description="The FINAL total annual CTC in the letter, in rupees. Not a subtotal "
+        "like 'Total Cash', 'Gross Salary' or 'Fixed Pay' - the grand total labelled CTC.",
+    )
+
+    def to_breakdown(self) -> CTCBreakdown:
+        """Deterministic conversion to annual amounts (the LLM never does this math)."""
+        k = 12 if self.amounts_period == "monthly" else 1
+
+        def a(x: float | None) -> float:
+            return (x or 0) * k
+
+        return CTCBreakdown(
+            basic=a(self.basic),
+            hra=a(self.hra),
+            special_allowance=a(self.special_allowance),
+            other_allowances=a(self.other_allowances),
+            employer_pf=a(self.employer_pf),
+            employee_pf_in_ctc=a(self.employee_pf_in_ctc),
+            gratuity=a(self.gratuity),
+            insurance=self.insurance_annual or 0,
+            variable_pay_target=self.variable_pay_annual or 0,
+            joining_bonus=self.joining_bonus or 0,
+            esop_annual_value=self.esop_annual_value or 0,
+            stated_ctc=self.stated_ctc_annual,
+        )
+
+
+class OfferTerms(BaseModel):
+    company_name: str | None = None
+    role_title: str | None = None
+    location: str | None = None
+    work_mode: Literal["office", "hybrid", "remote", "unspecified"] = "unspecified"
+
+    notice_period_days: int | None = Field(None, description="After confirmation")
+    probation_months: int | None = None
+    joining_bonus_clawback_months: int | None = Field(
+        None, description="Repay joining bonus if you leave within this many months"
+    )
+    service_bond_months: int | None = Field(
+        None, description="Minimum stay required by a bond / training agreement"
+    )
+    service_bond_amount: float | None = Field(
+        None, description="Amount recoverable if the bond is broken"
+    )
+    non_compete_months: int | None = Field(
+        None, description="Ban on joining competitors after leaving (not non-solicit)"
+    )
+    non_solicit_months: int | None = Field(
+        None, description="Ban on poaching employees/clients after leaving"
+    )
+    esop_units: int | None = None
+    esop_vesting_years: float | None = None
+    esop_cliff_months: int | None = None
+    annual_leave_days: int | None = Field(None, description="Only if a number is stated")
+
+
+class OfferExtraction(BaseModel):
+    ctc: ExtractedCTC
+    terms: OfferTerms
+    notes: list[str] = Field(
+        default_factory=list,
+        description="Anything ambiguous or unusual worth flagging to the user (short).",
+    )

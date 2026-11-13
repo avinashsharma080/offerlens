@@ -1,0 +1,94 @@
+# OfferLens
+
+Agentic salary & offer-letter analyzer built with **LangGraph**.
+
+- **Offer letter analyzer**: extracts CTC, flags risky clauses (clawbacks, bonds, non-competes, notice period) with citations to the exact line.
+- **Multi-offer comparison**: normalizes offers to real in-hand money, weighs them by *your* priorities, and suggests what to negotiate.
+- **CTC decoder & tax**: CTC → monthly in-hand, old vs new regime.
+- **Payslip parser** (planned) and **expense tracker** (v2).
+
+> Results are estimates for understanding an offer, not tax-filing advice.
+
+## Design rules
+1. **The LLM never does math.** All money numbers come from tested Python tools in `src/offerlens/tools/`.
+2. **Every claim needs a citation.** A critic agent rejects pros/cons not backed by text in the letter.
+3. **Provider-agnostic.** Groq / Gemini (free), OpenAI / Claude (your key), or Ollama (fully local).
+
+## Tech stack
+| Layer | Now | Later |
+|---|---|---|
+| Agents | LangGraph, LangChain, Pydantic v2 | LangGraph checkpointer (SQLite → Postgres) |
+| LLM | Groq `openai/gpt-oss-120b` (free tier, default), Ollama `qwen3:4b-instruct` (local/private) | Gemini / OpenAI / Claude via your own key |
+| Document parsing | — | pypdf, pikepdf (locked payslips), docling for messy PDFs |
+| Backend | — | FastAPI (async, streaming via SSE) |
+| Frontend | — | Streamlit (prototype) → Angular or React |
+| Database | — | SQLite → Postgres |
+| Observability | local usage log (`python -m offerlens.usage`) | Langfuse (self-hosted) |
+| Testing / evals | pytest, ruff | DeepEval / custom eval set |
+| DevOps | venv, Git | GitHub Actions CI, Docker + Compose, deploy to HF Spaces / AWS free tier |
+
+## Free-tier safety
+- `python -m offerlens.check` verifies your key and lists the models your key can use.
+- Every LLM call is logged to `data/usage.jsonl`; run `python -m offerlens.usage` to see today's calls and tokens.
+- Set `LLM_MAX_REQUESTS_PER_MINUTE` / `LLM_DAILY_REQUEST_LIMIT` / `LLM_DAILY_TOKEN_LIMIT` in `.env` and the app stops itself before the provider does.
+- Don't add a credit card to Groq/Gemini while learning: without billing, going over the limit returns an error (HTTP 429) instead of a charge.
+
+## Setup
+```bash
+python -m venv .venv
+# Activate once per terminal:
+#   cmd:       .venv\Scripts\activate.bat
+#   Git Bash:  source .venv/Scripts/activate
+#   macOS/Linux: source .venv/bin/activate
+pip install -e ".[ollama,groq,ui,dev]"   # add gemini / openai / anthropic as needed
+copy .env.example .env            # then paste your API key into .env
+pytest
+streamlit run app/streamlit_app.py   # opens http://localhost:8501
+```
+
+## Project layout
+```
+app/streamlit_app.py UI (Analyze offer, calculator, comparison, chat)
+src/offerlens/
+  config.py          settings from .env
+  llm.py             provider switch (get_llm) + rate limit + usage tracking
+  check.py           python -m offerlens.check: verify key, list models
+  ingest.py          PDF/text -> numbered lines (password PDFs supported)
+  schemas.py         what the extractor must fill (ExtractedCTC, OfferTerms)
+  validate.py        deterministic checks + feedback for retries
+  agents/
+    extraction.py    LangGraph: extract <-> validate loop
+  evals/
+    extraction.py    python -m offerlens.evals.extraction: score vs answer key
+  samples.py         answer key for the sample letters
+  tools/
+    tax_rules.py     slabs per financial year (verify yearly)
+    tax.py           old vs new regime calculator
+    salary.py        CTC breakdown -> in-hand
+tests/               unit tests (no LLM needed)
+samples/offers/      FICTIONAL offer letters for testing
+```
+
+## Extraction agent (Phase 1)
+```
+START -> extract -> validate --ok-----------------> END
+            ^           |
+            +--retry----+  (errors fed back to the LLM, max 3 attempts)
+                        +--still wrong------------> END (flagged "needs review")
+```
+- The LLM copies numbers exactly as written; code converts monthly -> annual.
+- The validator checks the components add up to the stated CTC, and suggests specific
+  fixes (e.g. "this table is monthly").
+- Malformed model output counts as a failed attempt instead of crashing.
+- Eval on 3 sample letters (`python -m offerlens.evals.extraction`): 100% field accuracy
+  with `groq/openai/gpt-oss-120b`, 3 runs in a row.
+
+## Roadmap
+- [x] Project setup, provider switch
+- [x] CTC / tax calculator tools + tests
+- [x] Offer letter extraction agent + validation loop + eval
+- [ ] Clause-risk agent with citations + critic loop
+- [ ] Multi-offer comparison + priority interview (human-in-the-loop)
+- [ ] Payslip parser (incl. password-protected PDFs)
+- [ ] Streamlit UI, evals, Langfuse tracing
+- [ ] v2: expense tracker from Gmail transactions

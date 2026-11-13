@@ -1,0 +1,41 @@
+[project]
+name = "offerlens"
+version = "0.1.0"
+description = "Agentic salary & offer-letter analyzer: CTC decoder, tax regimes, offer comparison."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
+    "python-dotenv>=1.0",
+    "httpx>=0.27",
+    "pypdf>=5",
+    "cryptography>=42",  # lets pypdf open password-protected (AES) PDFs
+    "langchain>=0.3",
+    "langgraph>=0.2",
+]
+
+[project.optional-dependencies]
+# Install only the providers you use, e.g.  pip install -e ".[groq,dev]"
+groq = ["langchain-groq"]
+gemini = ["langchain-google-genai"]
+openai = ["langchain-openai"]
+anthropic = ["langchain-anthropic"]
+ollama = ["langchain-ollama"]
+huggingface = ["langchain-huggingface"]
+ui = ["streamlit>=1.40"]
+dev = ["pytest>=8", "ruff"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100

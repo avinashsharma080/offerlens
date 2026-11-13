@@ -1,0 +1,395 @@
+"""OfferLens prototype UI.  Run:  streamlit run app/streamlit_app.py"""
+
+import operator
+import re
+import time
+from functools import reduce
+from itertools import chain
+from pathlib import Path
+
+import streamlit as st
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+
+from offerlens.agents.extraction import ExtractionFailed, ExtractionResult, run_extraction
+from offerlens.config import get_settings
+from offerlens.ingest import IngestError, from_text, load_document, load_path
+from offerlens.samples import SAMPLE_FILES, SAMPLE_OFFERS
+from offerlens.tools import CTCBreakdown, PersonalInputs, compute_in_hand
+from offerlens.usage import summary
+
+st.set_page_config(page_title="OfferLens", page_icon="📄", layout="wide")
+settings = get_settings()
+if "analyses" not in st.session_state:
+    st.session_state.analyses = {}  # offer name -> ExtractionResult
+else:
+    # Results saved before a code reload are instances of the OLD classes (missing new
+    # fields). Round-trip them through the current schema so new fields get defaults.
+    st.session_state.analyses = {
+        name: ExtractionResult.model_validate(res.model_dump())
+        for name, res in st.session_state.analyses.items()
+    }
+
+CTC_LABELS = {
+    "basic": "Basic",
+    "hra": "HRA",
+    "special_allowance": "Special allowance",
+    "other_allowances": "Other allowances",
+    "employee_pf_in_ctc": "Your PF (listed in CTC)",
+    "employer_pf": "Employer PF",
+    "gratuity": "Gratuity",
+    "insurance": "Insurance",
+    "variable_pay_target": "Variable (target)",
+    "joining_bonus": "Joining bonus (one-time)",
+    "esop_annual_value": "ESOPs / yr (not cash)",
+}
+TERM_LABELS = {
+    "role_title": "Role",
+    "location": "Location",
+    "work_mode": "Work mode",
+    "notice_period_days": "Notice period (days)",
+    "probation_months": "Probation (months)",
+    "joining_bonus_clawback_months": "Joining-bonus clawback (months)",
+    "service_bond_months": "Service bond (months)",
+    "service_bond_amount": "Bond recovery amount",
+    "non_compete_months": "Non-compete (months)",
+    "non_solicit_months": "Non-solicit (months)",
+    "esop_units": "ESOP units",
+    "esop_vesting_years": "ESOP vesting (years)",
+    "esop_cliff_months": "ESOP cliff (months)",
+    "annual_leave_days": "Annual leave (days)",
+}
+
+
+def all_offers() -> dict[str, CTCBreakdown]:
+    """Analysed offers first, then the built-in samples."""
+    analysed = {name: res.ctc for name, res in st.session_state.analyses.items()}
+    merged = {**analysed, **SAMPLE_OFFERS}
+    # Streamlit's hot reload can leave objects built by not-yet-reloaded modules (old class
+    # versions); re-validating gives every offer the current fields.
+    return {name: CTCBreakdown.model_validate(o.model_dump()) for name, o in merged.items()}
+
+
+def md_table(rows: list[tuple[str, str]], head: tuple[str, str]) -> str:
+    lines = [f"| {head[0]} | {head[1]} |", "|---|---|"]
+    lines += [f"| {k} | {v} |" for k, v in rows]
+    return "\n".join(lines)
+
+
+def inr(x: float) -> str:
+    """Indian digit grouping: 1234567 -> ₹12,34,567"""
+    neg, x = x < 0, abs(round(x))
+    s = str(x)
+    if len(s) > 3:
+        head, tail = s[:-3], s[-3:]
+        head = re.sub(r"(\d)(?=(\d\d)+$)", r"\1,", head)
+        s = f"{head},{tail}"
+    return f"{'-' if neg else ''}₹{s}"
+
+
+# ---------------- sidebar ----------------
+with st.sidebar:
+    st.header("OfferLens")
+    st.caption("Estimates only — not tax-filing advice.")
+    st.subheader("Your situation")
+    st.caption(
+        "Facts about you that an offer letter doesn't contain. They change the tax "
+        "(mainly in the old regime) and are applied to every offer in the first two tabs."
+    )
+    personal = PersonalInputs(
+        monthly_rent=st.number_input(
+            "Monthly rent (₹)", 0, step=1000, value=0,
+            help="Rent you pay. Lets you claim HRA exemption — old regime only.",
+        ),
+        metro_city=st.checkbox(
+            "Metro city (for HRA)", value=True,
+            help="Metro: HRA cap is 50% of basic, elsewhere 40%. Traditionally Delhi, Mumbai, "
+            "Kolkata, Chennai; newer rules may add cities like Bengaluru — verify for your year.",
+        ),
+        extra_80c=st.number_input(
+            "80C beyond PF (₹/yr)", 0, 150_000, step=5000, value=0,
+            help="ELSS, PPF, LIC, home-loan principal… Your own PF is already counted. "
+            "Max 1.5L total — old regime only.",
+        ),
+        section_80d=st.number_input(
+            "Health insurance 80D (₹/yr)", 0, step=1000, value=0,
+            help="Premium you pay yourself for health insurance — old regime only.",
+        ),
+        variable_payout_pct=st.slider(
+            "Expected variable payout (%)", 0, 100, 80, step=5,
+            help="Offers say 'up to X% variable'. What % do you realistically expect? "
+            "Affects first-year take-home, not monthly in-hand.",
+        )
+        / 100,
+    )
+    st.divider()
+    st.caption(f"LLM: **{settings.llm_provider} / {settings.llm_model}**")
+
+tab_an, tab_calc, tab_cmp, tab_llm = st.tabs(
+    ["Analyze offer", "CTC → In-hand", "Compare offers", "Ask the LLM"]
+)
+
+# ---------------- analyze (extraction agent) ----------------
+with tab_an:
+    st.caption(
+        f"An agent reads the letter with **{settings.llm_provider} / {settings.llm_model}**, "
+        "and plain code checks that the numbers add up. If they don't, the agent retries "
+        "with the error as feedback."
+    )
+    if settings.llm_provider != "ollama":
+        st.caption(
+            f"🔒 The letter's text is sent to {settings.llm_provider}. For documents you want "
+            "to keep fully private, set LLM_PROVIDER=ollama in .env."
+        )
+
+    src = st.radio("Letter", ["Sample letter", "Upload PDF / text", "Paste text"], horizontal=True)
+    upload, password, pasted, sample = None, None, "", None
+    if src == "Upload PDF / text":
+        upload = st.file_uploader("Offer letter", type=["pdf", "txt", "md"])
+        password = st.text_input("PDF password (only if it's locked)", type="password") or None
+    elif src == "Paste text":
+        pasted = st.text_area("Paste the full offer letter text", height=250)
+    else:
+        sample = st.selectbox("Fictional sample", list(SAMPLE_FILES))
+
+    if st.button("Analyze", type="primary"):
+        doc = None
+        try:
+            if upload is not None:
+                doc = load_document(upload.getvalue(), upload.name, password)
+            elif pasted.strip():
+                doc = from_text(pasted)
+            elif sample:
+                doc = load_path(SAMPLE_FILES[sample])
+            else:
+                st.warning("Add a letter first.")
+        except IngestError as e:
+            st.error(str(e))
+
+        if doc is not None:
+            with st.status("Extraction agent running…", expanded=True) as status:
+                try:
+                    res = run_extraction(doc, on_step=status.write)
+                except ExtractionFailed as e:
+                    status.update(label="Extraction failed", state="error")
+                    st.error(str(e))
+                except Exception as e:  # noqa: BLE001 - provider/budget errors shown in UI
+                    status.update(label="Extraction failed", state="error")
+                    st.error(f"{type(e).__name__}: {e}")
+                else:
+                    label = f"Done in {res.attempts} attempt(s)"
+                    status.update(
+                        label=label + (" — needs your review" if res.needs_review else ""),
+                        state="error" if res.needs_review else "complete",
+                        expanded=False,
+                    )
+                    name = res.extraction.terms.company_name or Path(doc.source).stem
+                    st.session_state.analyses[name] = res
+                    st.session_state.last_analysis = name
+
+    last = st.session_state.get("last_analysis")
+    if last in st.session_state.analyses:
+        res: ExtractionResult = st.session_state.analyses[last]
+        st.subheader(last)
+        if res.needs_review:
+            st.warning(
+                f"The numbers still didn't add up after {res.attempts} attempts. Check them "
+                "against the letter in the 'CTC → In-hand' tab:\n\n- "
+                + "\n- ".join(res.report.errors)
+            )
+        else:
+            st.success(f"Breakup verified: it adds up to the CTC in the letter "
+                       f"({res.attempts} attempt(s)).")
+        for w in res.report.warnings:
+            st.info(w)
+
+        ctc_rows = [(lbl, inr(getattr(res.ctc, f))) for f, lbl in CTC_LABELS.items()
+                    if getattr(res.ctc, f)]
+        ctc_rows.append(("**Sum of components**", f"**{inr(res.ctc.computed_ctc)}**"))
+        if res.ctc.stated_ctc:
+            ctc_rows.append(("**CTC in letter**", f"**{inr(res.ctc.stated_ctc)}**"))
+
+        terms = res.extraction.terms
+        term_rows = []
+        for f, lbl in TERM_LABELS.items():
+            v = getattr(terms, f)
+            if v is None or v == "unspecified":
+                continue
+            term_rows.append((lbl, inr(v) if f == "service_bond_amount" else str(v)))
+
+        col_a, col_b = st.columns(2)
+        col_a.markdown(md_table(ctc_rows, ("Component (annual)", "₹")))
+        col_b.markdown(md_table(term_rows, ("Term", "Value")) if term_rows else "_No terms found_")
+
+        r = compute_in_hand(res.ctc, personal)
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Monthly in-hand", inr(r.monthly_in_hand))
+        m2.metric("First-year take-home", inr(r.first_year_take_home))
+        m3.metric(f"Tax ({r.regime} regime)", inr(r.annual_tax_total))
+
+        if res.extraction.notes:
+            st.markdown("**Agent notes**\n" + "\n".join(f"- {n}" for n in res.extraction.notes))
+        st.caption(f"'{last}' is now available in the calculator and comparison tabs.")
+        with st.expander("Agent log"):
+            st.code("\n".join(res.log))
+
+# ---------------- calculator ----------------
+with tab_calc:
+    offers = all_offers()
+    preset = st.selectbox("Start from", ["Blank", *offers])
+    base = offers.get(preset) or CTCBreakdown(basic=600_000)
+
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        st.markdown("**Monthly salary parts (annual ₹)**")
+        basic = st.number_input("Basic", 0, value=int(base.basic), step=10_000, key=f"b{preset}")
+        hra = st.number_input("HRA", 0, value=int(base.hra), step=10_000, key=f"h{preset}")
+        special = st.number_input(
+            "Special allowance", 0, value=int(base.special_allowance), step=10_000, key=f"s{preset}"
+        )
+        other = st.number_input(
+            "Other allowances", 0, value=int(base.other_allowances), key=f"o{preset}"
+        )
+    with c2:
+        st.markdown("**Employer costs (not in hand)**")
+        epf = st.number_input("Employer PF", 0, value=int(base.employer_pf), key=f"p{preset}")
+        grat = st.number_input("Gratuity", 0, value=int(base.gratuity), key=f"g{preset}")
+        ins = st.number_input("Insurance", 0, value=int(base.insurance), key=f"i{preset}")
+    with c3:
+        st.markdown("**Variable / one-time**")
+        var = st.number_input(
+            "Variable (target)", 0, value=int(base.variable_pay_target), key=f"v{preset}"
+        )
+        jb = st.number_input("Joining bonus", 0, value=int(base.joining_bonus), key=f"j{preset}")
+        stated = st.number_input(
+            "CTC written in letter", 0, value=int(base.stated_ctc or 0), key=f"c{preset}"
+        )
+
+    ctc = CTCBreakdown(
+        basic=basic, hra=hra, special_allowance=special, other_allowances=other,
+        employee_pf_in_ctc=base.employee_pf_in_ctc, employer_pf=epf, gratuity=grat, insurance=ins, variable_pay_target=var,
+        joining_bonus=jb, esop_annual_value=base.esop_annual_value, stated_ctc=stated or None,
+    )
+    r = compute_in_hand(ctc, personal)
+
+    st.divider()
+    m1, m2 = st.columns(2)
+    m3, m4 = st.columns(2)
+    m1.metric("Monthly in-hand", inr(r.monthly_in_hand))
+    m2.metric("First-year take-home", inr(r.first_year_take_home))
+    m3.metric(f"Tax ({r.regime} regime)", inr(r.annual_tax_total))
+    m4.metric("Never reaches your bank", inr(r.non_cash_ctc))
+
+    saved = r.other_regime_tax_total - r.annual_tax_total
+    st.info(f"**{r.regime.title()} regime** is better for you — saves {inr(saved)} a year.")
+    if r.ctc_mismatch:
+        st.warning(
+            f"The breakup adds up to {inr(ctc.computed_ctc)}, but the letter says {inr(stated)} "
+            f"(difference {inr(r.ctc_mismatch)}). Ask HR what's missing."
+        )
+
+# ---------------- comparison ----------------
+with tab_cmp:
+    st.caption("Same assumptions (sidebar) applied to every offer.")
+    offers = all_offers()
+    analysed = list(st.session_state.analyses)
+    chosen = st.multiselect(
+        "Offers to compare",
+        list(offers),
+        default=analysed if len(analysed) >= 2 else list(SAMPLE_OFFERS)[:2],
+    )
+    rows = {
+        "Stated CTC": lambda o, r: o.stated_ctc,
+        "Monthly in-hand": lambda o, r: r.monthly_in_hand,
+        "First-year take-home": lambda o, r: r.first_year_take_home,
+        "Tax (yr 1)": lambda o, r: r.annual_tax_total,
+        "Employer PF": lambda o, r: o.employer_pf,
+        "Joining bonus": lambda o, r: o.joining_bonus,
+        "ESOPs / yr (not cash)": lambda o, r: o.esop_annual_value,
+    }
+    if not chosen:
+        st.info("Pick at least one offer.")
+    else:
+        results = {name: compute_in_hand(offers[name], personal) for name in chosen}
+        names = list(results)
+        md = ["| | " + " | ".join(f"**{n}**" for n in names) + " |",
+              "|---" * (len(names) + 1) + "|"]
+        for label, f in rows.items():
+            cells = [inr(f(offers[n], results[n]) or 0) for n in names]
+            md.append(f"| {label} | " + " | ".join(cells) + " |")
+        st.markdown("\n".join(md))
+        best = max(results, key=lambda n: results[n].monthly_in_hand)
+        st.success(f"Highest guaranteed monthly in-hand: **{best}**")
+    st.caption("Clause risk analysis (with citations) and pros/cons arrive in Phase 2.")
+
+# ---------------- LLM ----------------
+with tab_llm:
+    SYSTEM = (
+        "You are OfferLens, an assistant that explains Indian offer letters, CTC structures "
+        "and salary income tax. Answer in at most 5 short sentences or bullets. Do not "
+        "compute exact salary or tax figures yourself: tell the user to use the "
+        "'CTC → In-hand' tab for numbers."
+    )
+    if "chat" not in st.session_state:
+        st.session_state.chat = []  # list of {"role", "content", "meta"}
+
+    top_l, top_r = st.columns([4, 1])
+    top_l.caption(f"Chatting with **{settings.llm_model}**. Calls are logged for usage.")
+    if top_r.button("Clear chat"):
+        st.session_state.chat = []
+
+    history = st.container(height=420)
+    with history:
+        for m in st.session_state.chat:
+            with st.chat_message(m["role"]):
+                st.markdown(m["content"])
+                if m.get("meta"):
+                    st.caption(m["meta"])
+
+    # A plain form instead of st.chat_input: chat_input is unreliable inside tabs.
+    with st.form("ask", clear_on_submit=True, border=False):
+        c_in, c_btn = st.columns([6, 1], vertical_alignment="bottom")
+        q = c_in.text_input(
+            "Your question",
+            placeholder="Ask about CTC, tax regimes, offer clauses…  (Enter to send)",
+            label_visibility="collapsed",
+        )
+        sent = c_btn.form_submit_button("Send", type="primary", width="stretch")
+    q = q.strip() if sent else ""
+    if q:
+        st.session_state.chat.append({"role": "user", "content": q})
+        with history:
+            with st.chat_message("user"):
+                st.markdown(q)
+            with st.chat_message("assistant"):
+                from offerlens.llm import get_llm
+
+                msgs = [SystemMessage(SYSTEM)] + [
+                    (HumanMessage if m["role"] == "user" else AIMessage)(m["content"])
+                    for m in st.session_state.chat
+                ]
+                chunks = []
+
+                def tokens():
+                    for c in get_llm().stream(msgs):
+                        chunks.append(c)
+                        yield c.content
+
+                t0 = time.time()
+                try:
+                    stream = tokens()
+                    with st.spinner("Thinking…"):  # first token can be slow if model is loading
+                        first = next(stream, "")
+                    text = st.write_stream(chain([first], stream))
+                    usage = reduce(operator.add, chunks).usage_metadata if chunks else None
+                    out = (usage or {}).get("output_tokens", "?")
+                    meta = f"{time.time() - t0:.1f}s · {out} tokens"
+                    st.caption(meta)
+                    st.session_state.chat.append(
+                        {"role": "assistant", "content": text, "meta": meta}
+                    )
+                except Exception as e:  # noqa: BLE001 - show any provider error in the UI
+                    st.error(f"{type(e).__name__}: {e}")
+                    st.session_state.chat.pop()  # drop the unanswered question
+
+    with st.expander("Usage log"):
+        st.code(summary(Path(settings.usage_log_path)))
