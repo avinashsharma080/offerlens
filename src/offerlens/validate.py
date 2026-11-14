@@ -45,7 +45,14 @@ def validate_extraction(ex: OfferExtraction) -> ValidationReport:
         )
 
     if stated is None:
-        warnings.append("The letter's total CTC wasn't found, so the breakup can't be cross-checked.")
+        # Without the letter's total there is nothing to check the breakup against, so this
+        # can never count as "verified". It's an error: the extractor retries, and if the
+        # total is still missing the user is asked to review instead of seeing a green tick.
+        errors.append(
+            "stated_ctc_annual is missing, so the breakup can't be cross-checked. Look again for "
+            "the letter's total annual package: it may be called CTC, Cost to Company, Total "
+            "Compensation, Annual Package or 'X LPA'. Use the grand total, not a subtotal."
+        )
     elif c.basic:
         computed = ctc.computed_ctc
         diff = stated - computed

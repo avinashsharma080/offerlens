@@ -17,6 +17,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.rate_limiters import InMemoryRateLimiter
 
 from offerlens.config import get_settings
+from offerlens.providers import provider_kwargs
 from offerlens.usage import UsageTracker
 
 # provider name -> pip extra that installs its LangChain integration
@@ -37,9 +38,8 @@ def get_llm(provider: str | None = None, model: str | None = None) -> BaseChatMo
     if provider not in PROVIDER_EXTRAS:
         raise ValueError(f"Unknown LLM_PROVIDER '{provider}'. Use one of: {list(PROVIDER_EXTRAS)}")
 
-    kwargs: dict = {"temperature": s.llm_temperature}
-    if provider == "ollama":
-        kwargs["reasoning"] = s.llm_reasoning
+    # Generic settings first; provider-specific translations come from providers.py.
+    kwargs: dict = {"temperature": s.llm_temperature, **provider_kwargs(provider, model, s)}
     if s.llm_max_requests_per_minute:
         kwargs["rate_limiter"] = InMemoryRateLimiter(
             requests_per_second=s.llm_max_requests_per_minute / 60,

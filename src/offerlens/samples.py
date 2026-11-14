@@ -51,19 +51,25 @@ SAMPLE_OFFERS: dict[str, CTCBreakdown] = {
 }
 
 # Clause-review answer key: topics that MUST be flagged (red_flag or caution), and topics
-# that must NOT be flagged as red flags because the letter doesn't contain them.
+# that must NOT be flagged as red flags because the letter doesn't contain them, and topics
+# that must NOT be called 'missing info' (the letter states them, or there's nothing to miss).
 SAMPLE_CLAUSE_KEY: dict[str, dict[str, set[str]]] = {
     "NimbusCloud (sample)": {
         "must_flag": {"joining_bonus_clawback", "notice_period", "variable_pay"},
         "no_red_flag": {"service_bond", "non_compete"},
+        "not_missing": {"leave", "salary_structure", "esop", "notice_period", "probation",
+                        "non_compete", "service_bond"},
     },
     "QuillPay (sample)": {
         "must_flag": {"service_bond", "non_compete", "esop"},
         "no_red_flag": {"joining_bonus_clawback"},
+        "not_missing": {"salary_structure", "notice_period", "probation", "non_compete"},
     },
     "TealByte (sample, monthly table)": {
         "must_flag": set(),
         "no_red_flag": {"joining_bonus_clawback", "service_bond", "non_compete", "notice_period"},
+        "not_missing": {"leave", "salary_structure", "esop", "notice_period", "probation",
+                        "non_compete", "service_bond", "joining_bonus_clawback"},
     },
 }
 

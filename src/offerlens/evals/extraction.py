@@ -34,18 +34,16 @@ def _same(field: str, got, want) -> bool:
     return got == want
 
 
-def evaluate(model: str | None = None, max_attempts: int = 3) -> dict:
-    from offerlens.agents.extraction import default_extract_fn
+def evaluate(
+    model: str | None = None, max_attempts: int = 3, provider: str | None = None
+) -> dict:
     from offerlens.llm import get_llm
     from offerlens.schemas import OfferExtraction
 
     s = get_settings()
-    extract_fn = (
-        get_llm(model=model).with_structured_output(OfferExtraction).invoke
-        if model
-        else default_extract_fn()
-    )
+    provider = provider or s.llm_provider
     model_name = model or s.llm_model
+    extract_fn = get_llm(provider, model_name).with_structured_output(OfferExtraction).invoke
     results = []
     for name, path in SAMPLE_FILES.items():
         t0 = time.time()
@@ -78,7 +76,7 @@ def evaluate(model: str | None = None, max_attempts: int = 3) -> dict:
         })
 
     summary = {
-        "model": f"{s.llm_provider}/{model_name}",
+        "model": f"{provider}/{model_name}",
         "time": datetime.now().isoformat(timespec="seconds"),
         "overall_accuracy": round(sum(r["accuracy"] for r in results) / len(results), 3),
         "results": results,
@@ -93,11 +91,12 @@ def evaluate(model: str | None = None, max_attempts: int = 3) -> dict:
 
 def main() -> None:
     p = argparse.ArgumentParser()
+    p.add_argument("--provider", help="override LLM_PROVIDER for this run, e.g. ollama")
     p.add_argument("--model", help="override LLM_MODEL for this run")
     p.add_argument("--max-attempts", type=int, default=3)
     a = p.parse_args()
 
-    s = evaluate(a.model, a.max_attempts)
+    s = evaluate(a.model, a.max_attempts, a.provider)
     print(f"\nModel: {s['model']}")
     print(f"{'sample':<34}{'accuracy':>9}{'attempts':>10}{'valid':>7}{'secs':>7}")
     for r in s["results"]:

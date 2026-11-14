@@ -139,10 +139,18 @@ def show_clauses(analysis: OfferAnalysis) -> None:
                 if f.ask_hr:
                     st.caption(f"💬 Ask HR: {f.ask_hr}")
     if analysis.dropped:
-        st.caption(
-            f"{len(analysis.dropped)} finding(s) hidden because their quotes couldn't be "
-            "found in the letter (the agent may have made them up)."
-        )
+        # Not shown as findings (the quote couldn't be verified, so it may be invented), but
+        # not silently hidden either: scanned letters can garble a real clause's text.
+        with st.expander(f"🔍 {len(analysis.dropped)} unverified finding(s) — check these "
+                         "yourself"):
+            st.caption(
+                "The AI raised these, but its quotes couldn't be found in the letter's text. "
+                "They may be made up, or the letter's text may be garbled (common with "
+                "scanned PDFs). Look for them in the original letter before relying on them."
+            )
+            for f in analysis.dropped:
+                st.markdown(f"- **{f.title}** — {f.explanation}  \n  _AI's quote:_ "
+                            f"“{f.quote or 'none given'}”")
 
 
 def inr(x: float) -> str:

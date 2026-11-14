@@ -1,6 +1,7 @@
 """App settings, read from environment variables / .env file."""
 
 from functools import lru_cache
+from typing import Literal
 
 from dotenv import load_dotenv
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -12,8 +13,13 @@ class Settings(BaseSettings):
     llm_provider: str = "ollama"
     llm_model: str = "qwen3:4b-instruct"  # non-thinking, fits a 4 GB GPU; qwen3:8b for 8 GB+
     llm_temperature: float = 0.0
-    # Qwen3/DeepSeek-style "thinking" on Ollama: slower, more tokens. Off by default.
-    llm_reasoning: bool = False
+    # How hard reasoning ("thinking") models think. Reasoning tokens are billed as output
+    # tokens, so "low" saves a lot. Each provider's parameter is set in providers.py.
+    # Empty = provider default.
+    llm_reasoning_effort: Literal["none", "low", "medium", "high"] | None = None
+    # Ollama context window. Ollama's default (4096) silently truncates a long offer letter.
+    # Bigger = more VRAM; 8192 fits a 4B model on a 4 GB GPU (partly on CPU).
+    llm_num_ctx: int = 8192
 
     # Free-tier protection (leave empty for no limit, e.g. with Ollama)
     llm_max_requests_per_minute: float | None = None

@@ -58,9 +58,11 @@ def test_missing_basic_is_error():
     assert not validate_extraction(tealbyte(basic=None)).ok
 
 
-def test_missing_stated_ctc_is_only_a_warning():
+def test_missing_stated_ctc_is_never_verified():
+    # Regression: a weak model that skipped the total got a green "verified" tick
     r = validate_extraction(tealbyte(stated_ctc_annual=None))
-    assert r.ok and r.warnings
+    assert not r.ok
+    assert "stated_ctc_annual is missing" in r.errors[0]
 
 
 def test_monthly_converted_to_annual_by_code():

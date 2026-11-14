@@ -32,8 +32,11 @@ Return findings of four kinds:
 - caution: worth understanding or negotiating (e.g. long probation, vague variable criteria,
   ESOP cliff, non-solicit, mandatory relocation).
 - positive: genuinely candidate-friendly terms (e.g. short notice, remote work, good leave).
-- missing_info: important things the letter does NOT state (e.g. leave policy, insurance
-  details, how variable pay is calculated, ESOP strike price/valuation).
+- missing_info: information the candidate NEEDS but the letter does NOT give (e.g. leave
+  policy, insurance details, how variable pay is calculated, the strike price of ESOPs the
+  letter grants). NOT missing_info: the absence of a restrictive clause (no non-compete, no
+  bond, no clawback) - that is good news, report it as positive or not at all - and perks
+  the company simply doesn't offer (no ESOPs mentioned is not a gap).
 
 Rules:
 - Every finding except missing_info MUST have `quote`: words copied EXACTLY from the letter

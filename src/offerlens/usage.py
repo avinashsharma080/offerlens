@@ -72,36 +72,43 @@ class UsageTracker(BaseCallbackHandler):
         self._check_budget()
 
     def on_llm_end(self, response: LLMResult, **kwargs: Any) -> None:
-        inp = out = 0
+        inp = out = reasoning = 0
         for gens in response.generations:
             for g in gens:
                 usage = getattr(getattr(g, "message", None), "usage_metadata", None) or {}
                 inp += usage.get("input_tokens", 0)
                 out += usage.get("output_tokens", 0)
+                reasoning += (usage.get("output_token_details") or {}).get("reasoning", 0)
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         row = {
             "ts": datetime.now().isoformat(timespec="seconds"),
             "provider": self.provider,
             "model": self.model,
             "input_tokens": inp,
-            "output_tokens": out,
+            "output_tokens": out,  # includes reasoning tokens
+            "reasoning_tokens": reasoning,
         }
         with self.log_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(row) + "\n")
 
 
 def summary(path: Path) -> str:
-    agg: dict[tuple, list[int]] = defaultdict(lambda: [0, 0, 0])
+    agg: dict[tuple, list[int]] = defaultdict(lambda: [0, 0, 0, 0])
     for r in _read(path):
         a = agg[(r["ts"][:10], r["provider"], r["model"])]
         a[0] += 1
         a[1] += r["input_tokens"]
         a[2] += r["output_tokens"]
+        a[3] += r.get("reasoning_tokens", 0)  # older rows didn't record it
     if not agg:
         return f"No LLM calls logged yet ({path})."
-    lines = [f"{'date':<11} {'provider':<13} {'model':<28} {'calls':>6} {'in_tok':>9} {'out_tok':>9}"]
-    for (d, p, m), (c, i, o) in sorted(agg.items()):
-        lines.append(f"{d:<11} {p:<13} {m:<28} {c:>6} {i:>9} {o:>9}")
+    header = (
+        f"{'date':<11} {'provider':<9} {'model':<22} {'calls':>6} {'in_tok':>8} "
+        f"{'out_tok':>8} {'of which reasoning':>19}"
+    )
+    lines = [header]
+    for (d, p, m), (c, i, o, rs) in sorted(agg.items()):
+        lines.append(f"{d:<11} {p:<9} {m[-22:]:<22} {c:>6} {i:>8} {o:>8} {rs:>19}")
     return "\n".join(lines)
 
 

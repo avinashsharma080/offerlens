@@ -9,6 +9,7 @@ Each branch is its own compiled LangGraph, wrapped in a node (a "subgraph").
 """
 
 import operator
+import re
 from collections.abc import Callable
 from typing import Annotated, TypedDict
 
@@ -19,7 +20,7 @@ from pydantic import BaseModel
 from offerlens.agents.clauses import ReviewFn, build_clause_graph
 from offerlens.agents.extraction import ExtractFn, ExtractionResult, build_extraction_graph
 from offerlens.ingest import Document
-from offerlens.schemas import Finding
+from offerlens.schemas import Finding, OfferTerms
 
 KIND_ORDER = {"red_flag": 0, "caution": 1, "missing_info": 2, "positive": 3}
 
@@ -41,6 +42,42 @@ class OfferAnalysis(BaseModel):
     dropped: list[Finding]
     summary: str | None
     log: list[str]
+
+
+EQUITY_WORDS = re.compile(r"\b(esops?|rsus?|stock options?|equity|shares?)\b", re.IGNORECASE)
+# Absence of a restriction is good news, never "missing information".
+RESTRICTION_TOPICS = {"non_compete", "non_solicit", "service_bond", "joining_bonus_clawback"}
+
+
+def reconcile_missing_info(
+    findings: list[Finding], terms: OfferTerms | None, salary_verified: bool, doc: Document
+) -> tuple[list[Finding], list[tuple[Finding, str]]]:
+    """'Not stated' claims have no quote, so the citation critic can't check them. Check them
+    against what the salary agent actually found in the letter instead. Plain code."""
+    kept: list[Finding] = []
+    removed: list[tuple[Finding, str]] = []
+    for f in findings:
+        reason = None
+        if f.kind == "missing_info":
+            if f.topic in RESTRICTION_TOPICS:
+                reason = "no restriction is good news, not missing information"
+            elif f.topic == "esop" and not EQUITY_WORDS.search(doc.text):
+                reason = "the letter offers no stock, so there are no stock details to miss"
+            elif f.topic == "salary_structure" and salary_verified:
+                reason = "the salary breakup was found and verified"
+            elif terms is not None:
+                found = {
+                    "leave": terms.annual_leave_days,
+                    "notice_period": terms.notice_period_days,
+                    "probation": terms.probation_months,
+                }.get(f.topic)
+                if found is not None:
+                    reason = f"the letter does state it ({found})"
+        if reason:
+            removed.append((f, reason))
+        else:
+            kept.append(f)
+    return kept, removed
 
 
 def _missing_info_checks(ctc: ExtractionResult | None, findings: list[Finding]) -> list[Finding]:
@@ -98,10 +135,20 @@ def build_offer_graph(extract_fn: ExtractFn | None = None, review_fn: ReviewFn |
         }
 
     def merge(state: OfferState) -> OfferState:
-        findings = list(state.get("findings", []))
-        findings += _missing_info_checks(state.get("ctc"), findings)
+        ctc = state.get("ctc")
+        findings, removed = reconcile_missing_info(
+            list(state.get("findings", [])),
+            ctc.extraction.terms if ctc else None,
+            salary_verified=bool(ctc and ctc.report.ok),
+            doc=state["document"],
+        )
+        findings += _missing_info_checks(ctc, findings)
         findings.sort(key=lambda f: KIND_ORDER[f.kind])
-        return {"findings": findings, "log": ["Merged salary and clause results"]}
+        log = ["Merged salary and clause results"]
+        if removed:
+            log.append(f"Removed {len(removed)} 'not stated' claim(s) the salary agent "
+                       "contradicted: " + "; ".join(f"{f.title} ({why})" for f, why in removed))
+        return {"findings": findings, "log": log}
 
     g = StateGraph(OfferState)
     g.add_node("extract_ctc", extract_ctc)

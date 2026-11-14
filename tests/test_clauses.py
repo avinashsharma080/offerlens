@@ -114,6 +114,40 @@ def test_persistent_invention_is_dropped_never_shown():
     assert [f.title for f in out["dropped"]] == ["Non-compete"]
 
 
+# ---------- 'missing info' claims checked against the salary agent ----------
+
+def missing(topic: str, title: str = "not stated") -> Finding:
+    return Finding(kind="missing_info", topic=topic, title=title, explanation="x")
+
+
+def test_missing_claims_contradicted_by_extraction_are_removed():
+    from offerlens.agents.offer import reconcile_missing_info
+
+    terms = OfferTerms(annual_leave_days=24, notice_period_days=90)
+    fs = [
+        missing("leave"),               # letter says 24 days -> false
+        missing("notice_period"),       # letter says 90 days -> false
+        missing("salary_structure"),    # breakup verified -> false
+        missing("non_compete"),         # absence of a restriction -> not 'missing'
+        missing("esop"),                # LETTER mentions no stock at all -> nothing to miss
+        missing("insurance_benefits"),  # can't be checked by code -> kept
+    ]
+    kept, removed = reconcile_missing_info(fs, terms, salary_verified=True, doc=LETTER)
+    assert [f.topic for f in kept] == ["insurance_benefits"]
+    assert len(removed) == 5
+
+
+def test_genuine_gaps_survive():
+    from offerlens.agents.offer import reconcile_missing_info
+
+    esop_letter = from_text("You will be granted 2,000 ESOPs vesting over four years. " * 3)
+    kept, _ = reconcile_missing_info(
+        [missing("leave"), missing("esop", "strike price not stated")],
+        OfferTerms(), salary_verified=False, doc=esop_letter,
+    )
+    assert {f.topic for f in kept} == {"leave", "esop"}  # nothing contradicts them
+
+
 # ---------- full parallel graph ----------
 
 def fake_extraction(_messages):
