@@ -14,6 +14,7 @@ SAMPLE_FILES: dict[str, Path] = {
     "NimbusCloud (sample)": SAMPLES_DIR / "offer_nimbuscloud.md",
     "QuillPay (sample)": SAMPLES_DIR / "offer_quillpay.md",
     "TealByte (sample, monthly table)": SAMPLES_DIR / "offer_tealbyte.md",
+    "Corvexa (sample, fine print)": SAMPLES_DIR / "offer_corvexa.md",
 }
 
 SAMPLE_OFFERS: dict[str, CTCBreakdown] = {
@@ -48,6 +49,16 @@ SAMPLE_OFFERS: dict[str, CTCBreakdown] = {
         variable_pay_target=120_000,
         stated_ctc=1_200_000,
     ),
+    "Corvexa (sample, fine print)": CTCBreakdown(
+        basic=600_000,
+        hra=300_000,
+        special_allowance=360_500,  # annual column as written (12 x 30,000 = 3,60,000)
+        employer_pf=21_600,
+        gratuity=28_860,
+        insurance=12_000,
+        variable_pay_target=177_040,
+        stated_ctc=1_500_000,
+    ),
 }
 
 # Clause-review answer key: topics that MUST be flagged (red_flag or caution), and topics
@@ -68,6 +79,13 @@ SAMPLE_CLAUSE_KEY: dict[str, dict[str, set[str]]] = {
     "TealByte (sample, monthly table)": {
         "must_flag": set(),
         "no_red_flag": {"joining_bonus_clawback", "service_bond", "non_compete", "notice_period"},
+        "not_missing": {"leave", "salary_structure", "esop", "notice_period", "probation",
+                        "non_compete", "service_bond", "joining_bonus_clawback"},
+    },
+    "Corvexa (sample, fine print)": {
+        "must_flag": {"working_hours", "outside_work", "benefits_change", "role_change",
+                      "acceptance_deadline"},
+        "no_red_flag": {"joining_bonus_clawback", "service_bond", "non_compete"},
         "not_missing": {"leave", "salary_structure", "esop", "notice_period", "probation",
                         "non_compete", "service_bond", "joining_bonus_clawback"},
     },
@@ -107,5 +125,14 @@ SAMPLE_TERMS: dict[str, OfferTerms] = {
         notice_period_days=30,
         probation_months=6,
         annual_leave_days=18,
+    ),
+    "Corvexa (sample, fine print)": OfferTerms(
+        company_name="Corvexa Systems Pvt. Ltd.",
+        role_title="Senior Software Engineer",
+        location="Chennai",
+        work_mode="office",
+        notice_period_days=60,
+        probation_months=3,
+        annual_leave_days=21,
     ),
 }

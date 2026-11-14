@@ -6,7 +6,7 @@ All amounts are ANNUAL rupees unless the field name says monthly.
 from pydantic import BaseModel, Field, computed_field
 
 from offerlens.tools.tax import OldRegimeDeductions, Regime, compare_regimes, compute_tax
-from offerlens.tools.tax_rules import DEFAULT_FY
+from offerlens.tools.tax_rules import DEFAULT_FY, TAX_RULES
 
 
 class CTCBreakdown(BaseModel):
@@ -50,6 +50,12 @@ class CTCBreakdown(BaseModel):
 
     @computed_field
     @property
+    def guaranteed_ctc(self) -> float:
+        """CTC without the variable pay, which is rarely guaranteed."""
+        return self.computed_ctc - self.variable_pay_target
+
+    @computed_field
+    @property
     def computed_ctc(self) -> float:
         """Recurring CTC: fixed + employer costs + target variable (excludes one-time/ESOPs)."""
         return (
@@ -90,13 +96,32 @@ def hra_exemption(
     )
 
 
+def _lakh(x: float) -> str:
+    return f"Rs {x / 100_000:.2f}L"
+
+
 class InHandResult(BaseModel):
+    """Monthly in-hand is shown the way payroll works: employers deduct tax (TDS) every month
+    on your PROJECTED ANNUAL income, bonuses included - so a bonus lowers every payslip."""
+
     regime: Regime
-    monthly_in_hand: float = Field(description="Guaranteed monthly credit from fixed pay")
+    monthly_in_hand: float = Field(
+        description="Year 1, payroll-style: annual tax incl. expected bonuses spread over 12 months"
+    )
+    monthly_in_hand_year2: float = Field(
+        description="From year 2: same, without the one-time joining bonus"
+    )
+    monthly_in_hand_no_bonus: float = Field(
+        description="If no variable/joining bonus is paid at all (the guaranteed floor)"
+    )
     annual_fixed_take_home: float
     first_year_take_home: float = Field(description="Incl. expected variable + joining bonus")
     annual_tax_on_fixed: float
-    annual_tax_total: float
+    annual_tax_total: float = Field(description="Year-1 tax incl. expected bonuses")
+    annual_tax_year2: float
+    bonus_tax_note: str | None = Field(
+        None, description="Set when bonuses push income over the zero-tax rebate limit"
+    )
     employee_pf: float
     professional_tax: float
     non_cash_ctc: float = Field(description="Employer PF + gratuity + insurance + ESOPs")
@@ -136,13 +161,32 @@ def compute_in_hand(
     chosen: Regime = regime or cmp.better_regime
     other: Regime = "old" if chosen == "new" else "new"
 
-    tax_total = getattr(cmp, chosen).total_tax
-    tax_fixed = compute_tax(
-        ctc.fixed_cash, chosen, deductions() if chosen == "old" else None, fy
-    ).total_tax
+    def tax_on(income: float):
+        return compute_tax(income, chosen, deductions() if chosen == "old" else None, fy)
 
-    fixed_take_home = ctc.fixed_cash - emp_pf - p.professional_tax - tax_fixed
+    tax_total = getattr(cmp, chosen).total_tax
+    fixed_only = tax_on(ctc.fixed_cash)
+    tax_fixed = fixed_only.total_tax
+    year2 = tax_on(ctc.fixed_cash + variable)
+    tax_year2 = year2.total_tax
+
+    # What lands in the bank each month: fixed pay minus PF, professional tax and a 12th of
+    # the year's tax (payroll spreads TDS over the year on projected annual income).
+    base = ctc.fixed_cash - emp_pf - p.professional_tax
+    fixed_take_home = base - tax_fixed
     first_year = total_income - emp_pf - p.professional_tax - tax_total
+
+    note = None
+    bonuses = variable + ctc.joining_bonus
+    limit = TAX_RULES[fy][chosen]["rebate_87a_limit"]
+    total_taxable = getattr(cmp, chosen).taxable_income
+    if bonuses and fixed_only.taxable_income <= limit < total_taxable:
+        extra_tax = tax_total - tax_fixed
+        note = (
+            f"Your fixed pay alone stays under the {_lakh(limit)} zero-tax limit, but bonuses "
+            f"push your income over it, so you lose the rebate. Of {_lakh(bonuses)} in "
+            f"bonuses, about {_lakh(extra_tax)} ({extra_tax / bonuses:.0%}) goes to tax."
+        )
 
     mismatch = None
     if ctc.stated_ctc is not None:
@@ -150,11 +194,15 @@ def compute_in_hand(
 
     return InHandResult(
         regime=chosen,
-        monthly_in_hand=round(fixed_take_home / 12),
+        monthly_in_hand=round((base - tax_total) / 12),
+        monthly_in_hand_year2=round((base - tax_year2) / 12),
+        monthly_in_hand_no_bonus=round(fixed_take_home / 12),
         annual_fixed_take_home=round(fixed_take_home),
         first_year_take_home=round(first_year),
         annual_tax_on_fixed=tax_fixed,
         annual_tax_total=tax_total,
+        annual_tax_year2=tax_year2,
+        bonus_tax_note=note,
         employee_pf=round(emp_pf),
         professional_tax=round(p.professional_tax),
         non_cash_ctc=round(

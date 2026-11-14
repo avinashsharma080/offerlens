@@ -31,6 +31,18 @@ Return findings of four kinds:
   exit, one-sided termination, salary "subject to change".
 - caution: worth understanding or negotiating (e.g. long probation, vague variable criteria,
   ESOP cliff, non-solicit, mandatory relocation).
+
+Check the WHOLE letter against this checklist - these are easy to miss in boilerplate:
+  notice period / buyout; joining-bonus clawback; service bond / training recovery;
+  non-compete; non-solicit; variable pay conditions; stock vesting and lapse on exit;
+  probation; relocation or transfer anywhere; working hours above 40/week or 6-day weeks
+  (working_hours); overtime, weekend work, shifts or on-call duty and WHETHER IT IS PAID or
+  compensated with time off (overtime_on_call: red_flag if explicitly unpaid, positive if
+  paid/comp-off, missing_info if required but compensation isn't stated);
+  bans on side jobs, freelancing or other paid work (outside_work);
+  benefits or pay components the company may change or withdraw (benefits_change);
+  duties/role the company may change at its discretion (role_change); a very short deadline
+  to accept the offer (acceptance_deadline); termination terms.
 - positive: genuinely candidate-friendly terms (e.g. short notice, remote work, good leave).
 - missing_info: information the candidate NEEDS but the letter does NOT give (e.g. leave
   policy, insurance details, how variable pay is calculated, the strike price of ESOPs the

@@ -126,6 +126,42 @@ def test_normal_insurance_premium_is_fine():
     assert validate_extraction(ex).ok
 
 
+# ---------- monthly x 12 vs annual cross-check (fictional Corvexa sample) ----------
+
+def corvexa(**monthly) -> OfferExtraction:
+    from offerlens.schemas import MonthlyColumn
+
+    cols = {"basic": 50_000, "hra": 25_000, "special_allowance": 30_000, "employer_pf": 1_800}
+    cols.update(monthly)
+    return OfferExtraction(
+        ctc=ExtractedCTC(
+            amounts_period="annual", basic=600_000, hra=300_000, special_allowance=360_500,
+            employer_pf=21_600, gratuity=28_860, insurance_annual=12_000,
+            variable_pay_annual=177_040, stated_ctc_annual=1_500_000,
+            monthly_column=MonthlyColumn(**cols),
+        ),
+        terms=OfferTerms(),
+    )
+
+
+def test_letter_typo_between_columns_is_flagged_for_hr_not_retried():
+    r = validate_extraction(corvexa())
+    assert r.ok  # the extraction is right; the LETTER is inconsistent - no retry
+    assert len(r.warnings) == 1 and "Special allowance" in r.warnings[0]
+    assert len(r.hr_questions) == 1 and "corrected annexure" in r.hr_questions[0]
+
+
+def test_rupee_rounding_between_columns_is_not_flagged():
+    # a few rupees between 12 x monthly and the annual figure is rounding, not a typo
+    ex = corvexa(special_allowance=30_042)  # 12 x 30,042 = 3,60,504 vs 3,60,500
+    assert validate_extraction(ex).hr_questions == []
+
+
+def test_monthly_column_never_changes_the_numbers():
+    assert corvexa().ctc.to_breakdown().computed_ctc == 1_500_000
+    assert corvexa().ctc.to_breakdown().guaranteed_ctc == 1_500_000 - 177_040
+
+
 # ---------- graph loop ----------
 
 class ScriptedExtractor:

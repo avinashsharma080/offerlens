@@ -37,7 +37,8 @@ Rules:
 - Non-compete (can't join competitors) and non-solicit (can't poach staff/clients) are different.
 - CTC tables often have subtotals (e.g. "Total Cash (A)", "Other Benefits (B)", "Gross")
   and a grand total "CTC" (e.g. A + B). stated_ctc_annual is the grand total.
-- If the table has both monthly and annual columns, copy the annual column.
+- If the table has both monthly and annual columns, copy the annual column into the main
+  fields AND the monthly column into ctc.monthly_column (used to cross-check the letter).
 - Some companies list the EMPLOYEE's own PF as a CTC line (besides employer PF). Put it in
   ctc.employee_pf_in_ctc only if it is one of the lines that make up the CTC total.
 - PDF pages with a table appear twice: first laid out by position (table columns separated

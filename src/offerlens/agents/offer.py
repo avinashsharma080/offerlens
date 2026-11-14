@@ -32,6 +32,7 @@ class OfferState(TypedDict, total=False):
     findings: list[Finding]
     dropped: list[Finding]
     summary: str | None
+    hr_questions: list[str]
     log: Annotated[list[str], operator.add]
 
 
@@ -41,7 +42,25 @@ class OfferAnalysis(BaseModel):
     findings: list[Finding]
     dropped: list[Finding]
     summary: str | None
+    hr_questions: list[str] = []
     log: list[str]
+
+
+def collect_hr_questions(ctc: ExtractionResult | None, findings: list[Finding]) -> list[str]:
+    """One list to take to HR: problems in the letter's numbers first, then each finding's
+    'ask HR' suggestion, most serious first. Positives need no question. Duplicates removed."""
+    questions = list(ctc.report.hr_questions) if ctc else []
+    for f in sorted(findings, key=lambda f: KIND_ORDER[f.kind]):
+        if f.kind != "positive" and f.ask_hr:
+            questions.append(f.ask_hr.strip())
+    seen: set[str] = set()
+    unique = []
+    for q in questions:
+        key = re.sub(r"\W+", " ", q.lower()).strip()
+        if key and key not in seen:
+            seen.add(key)
+            unique.append(q)
+    return unique
 
 
 EQUITY_WORDS = re.compile(r"\b(esops?|rsus?|stock options?|equity|shares?)\b", re.IGNORECASE)
@@ -78,6 +97,42 @@ def reconcile_missing_info(
         else:
             kept.append(f)
     return kept, removed
+
+
+EXTRA_HOURS = re.compile(
+    r"on[- ]?call|over ?time|weekends?|saturdays?|sundays?|\bshifts?\b|24\s*[x×]\s*7|"
+    r"\brot(a|ation)\b|extended hours|\b(4[1-9]|[5-9]\d)\s*(working\s*)?hours",
+    re.IGNORECASE,
+)
+EXTRA_PAY = re.compile(
+    r"compensat|\bpaid\b|\bpay\b|allowance|comp[- ]?off|time off in lieu|remunerat|"
+    r"additional (salary|payment)",
+    re.IGNORECASE,
+)
+
+
+def extra_hours_check(doc: Document, findings: list[Finding]) -> Finding | None:
+    """If the letter asks for extra hours / weekends / on-call but nothing nearby says how
+    that's compensated, flag it - unless the clause agent already covered overtime pay."""
+    if any(f.topic == "overtime_on_call" for f in findings):
+        return None
+    lines = doc.lines
+    for i, line in enumerate(lines):
+        m = EXTRA_HOURS.search(line)
+        if not m:
+            continue
+        nearby = " ".join(lines[max(0, i - 1): i + 2])
+        if EXTRA_PAY.search(nearby):
+            continue  # the letter says something about compensation here
+        return Finding(
+            kind="missing_info", topic="overtime_on_call",
+            title="Pay for extra hours / on-call not stated",
+            explanation=f'Line {i + 1} mentions "{line.strip()[:90]}", but the letter doesn\'t '
+            "say whether extra hours, weekend or on-call work is paid or given time off.",
+            ask_hr="Is overtime, weekend or on-call work compensated (extra pay, an allowance or "
+            "comp-off)? How often is it expected?",
+        )
+    return None
 
 
 def _missing_info_checks(ctc: ExtractionResult | None, findings: list[Finding]) -> list[Finding]:
@@ -143,12 +198,15 @@ def build_offer_graph(extract_fn: ExtractFn | None = None, review_fn: ReviewFn |
             doc=state["document"],
         )
         findings += _missing_info_checks(ctc, findings)
+        if extra := extra_hours_check(state["document"], findings):
+            findings.append(extra)
         findings.sort(key=lambda f: KIND_ORDER[f.kind])
         log = ["Merged salary and clause results"]
         if removed:
             log.append(f"Removed {len(removed)} 'not stated' claim(s) the salary agent "
                        "contradicted: " + "; ".join(f"{f.title} ({why})" for f, why in removed))
-        return {"findings": findings, "log": log}
+        return {"findings": findings, "hr_questions": collect_hr_questions(ctc, findings),
+                "log": log}
 
     g = StateGraph(OfferState)
     g.add_node("extract_ctc", extract_ctc)
@@ -194,5 +252,6 @@ def analyze_offer(
         findings=final.get("findings", []),
         dropped=final.get("dropped", []),
         summary=final.get("summary"),
+        hr_questions=final.get("hr_questions", []),
         log=final["log"],
     )

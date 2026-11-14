@@ -98,7 +98,12 @@ START ----+                                          +--> merge --> END
   quote in the text (tolerating OCR typos and line breaks) and recomputes its line number.
   Unverifiable findings are sent back once, then **dropped, never shown**.
 - Eval (`python -m offerlens.evals.clauses`): 100% recall of must-flag issues, 0 invented
-  red flags, 0 dropped citations on the 3 sample letters.
+  red flags on the 4 sample letters (incl. fine-print clauses: working hours, outside-work
+  bans, benefit withdrawal, role changes, acceptance deadlines).
+- 'Not stated' claims are checked against the salary agent's results (code).
+- Letter self-consistency: 12 x monthly vs annual columns; mismatches become HR questions.
+- Output ends with **Questions to ask HR**; monthly in-hand is payroll-style (tax on
+  projected annual income incl. bonuses), with a warning at the 12L rebate cliff.
 
 ## Roadmap
 - [x] Project setup, provider switch

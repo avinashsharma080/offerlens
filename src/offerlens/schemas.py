@@ -12,6 +12,18 @@ from pydantic import BaseModel, Field
 from offerlens.tools.salary import CTCBreakdown
 
 
+class MonthlyColumn(BaseModel):
+    """The monthly column of a table that shows BOTH monthly and annual amounts. Used only to
+    cross-check the annual figures (12 x monthly should equal annual)."""
+
+    basic: float | None = None
+    hra: float | None = None
+    special_allowance: float | None = None
+    other_allowances: float | None = None
+    employee_pf_in_ctc: float | None = None
+    employer_pf: float | None = None
+
+
 class ExtractedCTC(BaseModel):
     amounts_period: Literal["annual", "monthly"] = Field(
         description="Period of the salary-breakup amounts you copied (basic, HRA, special "
@@ -43,6 +55,12 @@ class ExtractedCTC(BaseModel):
     joining_bonus: float | None = Field(None, description="One-time joining / sign-on bonus")
     esop_annual_value: float | None = Field(
         None, description="Stated rupee value of stock grants per year, if given"
+    )
+    monthly_column: MonthlyColumn | None = Field(
+        None,
+        description="ONLY if the salary table has BOTH a monthly and an annual column: copy the "
+        "MONTHLY column here exactly as written (the main fields hold the annual column). "
+        "Otherwise null.",
     )
     stated_ctc_annual: float | None = Field(
         None,
@@ -117,6 +135,12 @@ Topic = Literal[
     "work_mode_location",
     "termination",
     "salary_structure",
+    "working_hours",       # e.g. "minimum 45 hours a week", 6-day weeks
+    "overtime_on_call",    # extra hours / weekend / on-call / shifts, and whether they're paid
+    "outside_work",        # bans on side jobs, freelancing, other paid activity
+    "benefits_change",     # benefits/pay components the company can modify or withdraw
+    "role_change",         # duties/role/team can be changed at the company's discretion
+    "acceptance_deadline",
     "other",
 ]
 

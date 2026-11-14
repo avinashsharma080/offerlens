@@ -15,7 +15,7 @@ from offerlens.agents.offer import OfferAnalysis, analyze_offer
 from offerlens.config import get_settings
 from offerlens.ingest import IngestError, from_text, load_document, load_path
 from offerlens.samples import SAMPLE_FILES, SAMPLE_OFFERS
-from offerlens.tools import CTCBreakdown, PersonalInputs, compute_in_hand
+from offerlens.tools import CTCBreakdown, InHandResult, PersonalInputs, compute_in_hand
 from offerlens.usage import summary
 
 st.set_page_config(page_title="OfferLens", page_icon="📄", layout="wide")
@@ -89,6 +89,26 @@ KIND_STYLE = {
 }
 
 
+def show_in_hand(r: InHandResult) -> None:
+    """Monthly in-hand the way payroll does it: tax on projected annual income (bonuses
+    included) is deducted evenly every month."""
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Monthly in-hand (year 1)", inr(r.monthly_in_hand),
+              help="Payroll deducts tax every month on your projected annual income, "
+              "including expected bonuses - so bonuses lower each payslip.")
+    m2.metric("First-year take-home", inr(r.first_year_take_home),
+              help="Everything you receive in year 1, incl. expected variable and joining "
+              "bonus, after PF, professional tax and income tax.")
+    m3.metric(f"Tax, year 1 ({r.regime} regime)", inr(r.annual_tax_total))
+    st.caption(
+        f"Monthly from year 2 (no joining bonus): **{inr(r.monthly_in_hand_year2)}** · "
+        f"if no bonus is paid at all: **{inr(r.monthly_in_hand_no_bonus)}** · "
+        f"tax from year 2: {inr(r.annual_tax_year2)}"
+    )
+    if r.bonus_tax_note:
+        st.warning("💸 " + r.bonus_tax_note.replace("Rs ", "₹"))
+
+
 def show_salary(res: ExtractionResult, personal: PersonalInputs) -> None:
     for w in res.report.warnings:
         st.info(w)
@@ -98,6 +118,9 @@ def show_salary(res: ExtractionResult, personal: PersonalInputs) -> None:
     ctc_rows.append(("**Sum of components**", f"**{inr(res.ctc.computed_ctc)}**"))
     if res.ctc.stated_ctc:
         ctc_rows.append(("**CTC in letter**", f"**{inr(res.ctc.stated_ctc)}**"))
+    if res.ctc.variable_pay_target:
+        ctc_rows.append(("Guaranteed CTC (without variable pay)",
+                         inr(res.ctc.guaranteed_ctc)))
 
     term_rows = []
     for f, lbl in TERM_LABELS.items():
@@ -110,11 +133,7 @@ def show_salary(res: ExtractionResult, personal: PersonalInputs) -> None:
     col_a.markdown(md_table(ctc_rows, ("Component (annual)", "₹")))
     col_b.markdown(md_table(term_rows, ("Term", "Value")) if term_rows else "_No terms found_")
 
-    r = compute_in_hand(res.ctc, personal)
-    m1, m2, m3 = st.columns(3)
-    m1.metric("Monthly in-hand", inr(r.monthly_in_hand))
-    m2.metric("First-year take-home", inr(r.first_year_take_home))
-    m3.metric(f"Tax ({r.regime} regime)", inr(r.annual_tax_total))
+    show_in_hand(compute_in_hand(res.ctc, personal))
 
     if res.extraction.notes:
         st.markdown("**Agent notes**\n" + "\n".join(f"- {n}" for n in res.extraction.notes))
@@ -151,6 +170,13 @@ def show_clauses(analysis: OfferAnalysis) -> None:
             for f in analysis.dropped:
                 st.markdown(f"- **{f.title}** — {f.explanation}  \n  _AI's quote:_ "
                             f"“{f.quote or 'none given'}”")
+
+    if analysis.hr_questions:
+        st.markdown("### 💬 Questions to ask HR before signing")
+        st.markdown("\n".join(f"{i}. {q}" for i, q in enumerate(analysis.hr_questions, 1)))
+        with st.expander("Copy as text"):
+            st.code("\n".join(f"{i}. {q}" for i, q in enumerate(analysis.hr_questions, 1)),
+                    language=None)
 
 
 def inr(x: float) -> str:
@@ -327,12 +353,9 @@ with tab_calc:
     r = compute_in_hand(ctc, personal)
 
     st.divider()
-    m1, m2 = st.columns(2)
-    m3, m4 = st.columns(2)
-    m1.metric("Monthly in-hand", inr(r.monthly_in_hand))
-    m2.metric("First-year take-home", inr(r.first_year_take_home))
-    m3.metric(f"Tax ({r.regime} regime)", inr(r.annual_tax_total))
-    m4.metric("Never reaches your bank", inr(r.non_cash_ctc))
+    show_in_hand(r)
+    st.caption(f"Never reaches your bank (employer PF, gratuity, insurance, ESOPs): "
+               f"{inr(r.non_cash_ctc)} a year")
 
     saved = r.other_regime_tax_total - r.annual_tax_total
     st.info(f"**{r.regime.title()} regime** is better for you — saves {inr(saved)} a year.")
@@ -354,7 +377,9 @@ with tab_cmp:
     )
     rows = {
         "Stated CTC": lambda o, r: o.stated_ctc,
-        "Monthly in-hand": lambda o, r: r.monthly_in_hand,
+        "Monthly in-hand (year 1)": lambda o, r: r.monthly_in_hand,
+        "Monthly from year 2": lambda o, r: r.monthly_in_hand_year2,
+        "Monthly if no bonus paid": lambda o, r: r.monthly_in_hand_no_bonus,
         "First-year take-home": lambda o, r: r.first_year_take_home,
         "Tax (yr 1)": lambda o, r: r.annual_tax_total,
         "Employer PF": lambda o, r: o.employer_pf,
@@ -372,7 +397,7 @@ with tab_cmp:
             cells = [inr(f(offers[n], results[n]) or 0) for n in names]
             md.append(f"| {label} | " + " | ".join(cells) + " |")
         st.markdown("\n".join(md))
-        best = max(results, key=lambda n: results[n].monthly_in_hand)
+        best = max(results, key=lambda n: results[n].monthly_in_hand_no_bonus)
         st.success(f"Highest guaranteed monthly in-hand: **{best}**")
     st.caption("Clause risk analysis (with citations) and pros/cons arrive in Phase 2.")
 

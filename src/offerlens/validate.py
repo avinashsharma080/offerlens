@@ -4,6 +4,8 @@ Errors are written as feedback the extractor can act on in its next attempt.
 Warnings are shown to the user but don't trigger a retry.
 """
 
+import re
+
 from pydantic import BaseModel, Field
 
 from offerlens.schemas import OfferExtraction
@@ -13,10 +15,53 @@ class ValidationReport(BaseModel):
     ok: bool
     errors: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+    # Problems in the LETTER itself (not the extraction) that the candidate should raise
+    hr_questions: list[str] = Field(default_factory=list)
+
+
+COLUMN_LABELS = {
+    "basic": "Basic",
+    "hra": "HRA",
+    "special_allowance": "Special allowance",
+    "other_allowances": "Other allowances",
+    "employee_pf_in_ctc": "Employee PF",
+    "employer_pf": "Employer PF",
+}
+
+
+def check_monthly_vs_annual(ex: OfferExtraction) -> tuple[list[str], list[str]]:
+    """When a table shows both columns, 12 x monthly should equal annual. Differences of up to
+    Rs 1/month are rounding; anything bigger is a typo in the letter or an OCR misread."""
+    c, m = ex.ctc, ex.ctc.monthly_column
+    if m is None or c.amounts_period != "annual":
+        return [], []
+    warnings, questions = [], []
+    for field, label in COLUMN_LABELS.items():
+        monthly, annual = getattr(m, field), getattr(c, field)
+        if not monthly or not annual:
+            continue
+        if abs(annual - 12 * monthly) > 12:
+            warnings.append(
+                f"{label}: the letter shows {_inr(monthly)}/month but {_inr(annual)}/year "
+                f"(12 x monthly = {_inr(12 * monthly)}). Typo in the letter, or a scan misread "
+                "- check the original."
+            )
+            questions.append(
+                f"The {label} is {_inr(monthly)} per month but {_inr(annual)} per year in the "
+                "annexure, which don't match. Which figure is correct? Please share a corrected "
+                "annexure."
+            )
+    return warnings, questions
 
 
 def _inr(x: float) -> str:
-    return f"Rs {round(x):,}"
+    """Indian digit grouping, as letters and payslips write it: 360500 -> ₹3,60,500"""
+    neg, s = x < 0, str(abs(round(x)))
+    if len(s) > 3:
+        head, tail = s[:-3], s[-3:]
+        head = re.sub(r"(\d)(?=(\d\d)+$)", r"\1,", head)
+        s = f"{head},{tail}"
+    return f"{'-' if neg else ''}₹{s}"
 
 
 def tolerance(stated: float) -> float:
@@ -128,4 +173,8 @@ def validate_extraction(ex: OfferExtraction) -> ValidationReport:
     if t.joining_bonus_clawback_months and not c.joining_bonus:
         warnings.append("A joining-bonus clawback was found but no joining bonus amount.")
 
-    return ValidationReport(ok=not errors, errors=errors, warnings=warnings)
+    column_warnings, hr_questions = check_monthly_vs_annual(ex)
+    warnings += column_warnings
+    return ValidationReport(
+        ok=not errors, errors=errors, warnings=warnings, hr_questions=hr_questions
+    )

@@ -148,6 +148,59 @@ def test_genuine_gaps_survive():
     assert {f.topic for f in kept} == {"leave", "esop"}  # nothing contradicts them
 
 
+# ---------- extra hours / on-call: is it paid? ----------
+
+def test_extra_hours_without_pay_terms_are_flagged():
+    from offerlens.agents.offer import extra_hours_check
+
+    doc = from_text("Offer letter for a fictional company.\n"
+                    "Working hours are a minimum of 48 hours per week, Monday to Saturday.\n"
+                    "Notice period is 60 days after confirmation.\n")
+    f = extra_hours_check(doc, [])
+    assert f is not None and f.kind == "missing_info" and f.topic == "overtime_on_call"
+    assert "Line 2" in f.explanation and "comp-off" in f.ask_hr
+
+
+def test_on_call_with_stated_allowance_is_not_flagged():
+    from offerlens.agents.offer import extra_hours_check
+
+    doc = from_text("Offer letter for a fictional company with enough text here.\n"
+                    "You may be on call on weekends on a rotation basis.\n"
+                    "An on-call allowance of INR 3,000 per weekend will be paid.\n")
+    assert extra_hours_check(doc, []) is None
+
+
+def test_extra_hours_check_defers_to_the_clause_agent():
+    from offerlens.agents.offer import extra_hours_check
+
+    doc = from_text("Offer letter. You will work on Saturdays and be on call on Sundays. " * 2)
+    already = Finding(kind="red_flag", topic="overtime_on_call", title="Unpaid on-call",
+                      explanation="x", quote="be on call on Sundays")
+    assert extra_hours_check(doc, [already]) is None
+    assert extra_hours_check(LETTER, []) is None  # nothing about extra hours at all
+
+
+# ---------- questions for HR ----------
+
+def test_hr_questions_ordered_deduplicated_and_skip_positives():
+    from offerlens.agents.offer import collect_hr_questions
+
+    fs = [
+        Finding(kind="positive", topic="leave", title="Good leave", explanation="x",
+                ask_hr="Should never appear?"),
+        Finding(kind="caution", topic="working_hours", title="48h weeks", explanation="x",
+                ask_hr="Is Saturday work mandatory?"),
+        Finding(kind="red_flag", topic="notice_period", title="90 days", explanation="x",
+                ask_hr="Can the notice period be 60 days?"),
+        Finding(kind="red_flag", topic="notice_period", title="dup", explanation="x",
+                ask_hr="can the notice period be 60 days"),  # same question, other wording
+    ]
+    assert collect_hr_questions(None, fs) == [
+        "Can the notice period be 60 days?",
+        "Is Saturday work mandatory?",
+    ]
+
+
 # ---------- full parallel graph ----------
 
 def fake_extraction(_messages):
