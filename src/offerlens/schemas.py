@@ -177,3 +177,24 @@ class OfferExtraction(BaseModel):
         default_factory=list,
         description="Anything ambiguous or unusual worth flagging to the user (short).",
     )
+
+
+class OfferVerdict(BaseModel):
+    name: str = Field(description="Offer name exactly as given in the facts")
+    pros: list[str] = Field(description="Up to 4 short points in this offer's favour")
+    cons: list[str] = Field(description="Up to 4 short points against it")
+    negotiate: list[str] = Field(
+        default_factory=list, description="Up to 3 concrete things to ask this employer for"
+    )
+
+
+class ComparisonNarrative(BaseModel):
+    headline: str = Field(
+        description="1-2 sentences: which offer fits the user's stated priorities best and the "
+        "main trade-off. Explain, don't decide for them."
+    )
+    offers: list[OfferVerdict]
+    caveats: list[str] = Field(
+        default_factory=list,
+        description="Up to 3 things the comparison can't see (unknowns, unverified salary...)",
+    )

@@ -3,6 +3,7 @@
 import operator
 import re
 import time
+import uuid
 from functools import reduce
 from itertools import chain
 from pathlib import Path
@@ -10,8 +11,15 @@ from pathlib import Path
 import streamlit as st
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
+from offerlens.agents.comparison import (
+    ComparisonResult,
+    build_comparison_graph,
+    finish_comparison,
+    start_comparison,
+)
 from offerlens.agents.extraction import ExtractionResult
 from offerlens.agents.offer import OfferAnalysis, analyze_offer
+from offerlens.compare import DIMENSIONS, build_facts
 from offerlens.config import get_settings
 from offerlens.ingest import IngestError, from_text, load_document, load_path
 from offerlens.samples import SAMPLE_FILES, SAMPLE_OFFERS
@@ -137,6 +145,53 @@ def show_salary(res: ExtractionResult, personal: PersonalInputs) -> None:
 
     if res.extraction.notes:
         st.markdown("**Agent notes**\n" + "\n".join(f"- {n}" for n in res.extraction.notes))
+
+
+def show_comparison(res: ComparisonResult) -> None:
+    scores = res.scores
+    st.markdown("**Fit with your priorities** (0–100, relative to the other offers)")
+    for i, s in enumerate(scores.ranking):
+        st.progress(min(1.0, s.total / 100), text=f"{'🥇 ' if i == 0 else ''}{s.name} — {s.total:.0f}")
+
+    names = [s.name for s in scores.ranking]
+    by_name = {s.name: s for s in scores.ranking}
+    md = ["| Dimension | Your weight | " + " | ".join(names) + " |",
+          "|---|:-:|" + ":-:|" * len(names)]
+    for dim, (label, _help) in DIMENSIONS.items():
+        cells = []
+        for n in names:
+            if n in scores.unknowns.get(dim, []):
+                cells.append("not stated")
+            else:
+                v = f"{by_name[n].by_dimension[dim]:.0f}"
+                cells.append(f"**{v}** ✓" if n in scores.best_per_dimension.get(dim, []) else v)
+        md.append(f"| {label} | {scores.weights[dim]} | " + " | ".join(cells) + " |")
+    st.markdown("\n".join(md))
+    st.caption("Scores are computed by code from the extracted terms. ✓ = best on that "
+               "dimension. 'Not stated' counts as neutral, not as a penalty.")
+
+    n = res.narrative
+    if n is None:
+        st.warning("The explanation couldn't be generated; the scores above still stand.")
+        return
+    if res.number_issues:
+        st.warning("The explanation below may contain figures that aren't from your letters "
+                   "(trust the tables instead): " + " ".join(res.number_issues))
+    st.info(n.headline)
+    cols = st.columns(len(n.offers) or 1)
+    for col, o in zip(cols, n.offers, strict=False):
+        with col, st.container(border=True):
+            st.markdown(f"**{o.name}**")
+            if o.pros:
+                st.markdown("✅ " + "\n\n✅ ".join(o.pros))
+            if o.cons:
+                st.markdown("⚠️ " + "\n\n⚠️ ".join(o.cons))
+            if o.negotiate:
+                st.markdown("**Negotiate**\n" + "\n".join(f"- {x}" for x in o.negotiate))
+    for c in n.caveats:
+        st.caption("ℹ️ " + c)
+    with st.expander("Comparison agent log"):
+        st.code("\n".join(res.log))
 
 
 def show_clauses(analysis: OfferAnalysis) -> None:
@@ -399,7 +454,62 @@ with tab_cmp:
         st.markdown("\n".join(md))
         best = max(results, key=lambda n: results[n].monthly_in_hand_no_bonus)
         st.success(f"Highest guaranteed monthly in-hand: **{best}**")
-    st.caption("Clause risk analysis (with citations) and pros/cons arrive in Phase 2.")
+
+    # ----- Phase 3: comparison by YOUR priorities (graph pauses for the interview) -----
+    st.divider()
+    st.markdown("### Which offer fits *you*?")
+    full = [n for n in chosen if n in analysed]
+    if len(full) < 2:
+        st.info(
+            "This compares clauses and terms too, so it needs at least two offers you've run "
+            "through the **Analyze offer** tab (the sample letters work). Selected and "
+            f"analysed so far: {len(full)}."
+        )
+    else:
+        cmp = st.session_state.get("cmp")
+        if cmp and cmp["names"] != full:  # selection changed: start over
+            cmp = st.session_state.cmp = None
+
+        if cmp is None:
+            st.caption("An agent will ask what matters to you, score the offers with plain "
+                       "code, then explain the trade-offs.")
+            if st.button("Compare by my priorities", type="primary"):
+                if "cmp_graph" not in st.session_state:
+                    st.session_state.cmp_graph = build_comparison_graph()
+                facts = [build_facts(n, st.session_state.analyses[n], personal) for n in full]
+                thread = uuid.uuid4().hex
+                # Runs until the graph's interview node calls interrupt(), then returns
+                question = start_comparison(st.session_state.cmp_graph, facts, thread)
+                st.session_state.cmp = {"names": full, "thread": thread,
+                                        "question": question, "result": None}
+                st.rerun()
+
+        elif cmp["result"] is None:  # graph is paused, waiting for the user's answers
+            q = cmp["question"]
+            with st.form("priorities"):
+                st.markdown(f"**{q['question']}**")
+                cols = st.columns(2)
+                answers = {}
+                for i, (key, d) in enumerate(q["dimensions"].items()):
+                    answers[key] = cols[i % 2].slider(d["label"], 0, 5, q["default"],
+                                                      help=d["help"], key=f"w_{key}")
+                go = st.form_submit_button("Show my comparison", type="primary")
+            if go:
+                with st.spinner("Scoring and writing the explanation…"):
+                    try:
+                        result = finish_comparison(st.session_state.cmp_graph, cmp["thread"],
+                                                   answers)
+                    except Exception as e:  # noqa: BLE001 - provider/budget errors shown in UI
+                        st.error(f"{type(e).__name__}: {e}")
+                    else:
+                        cmp["result"] = result.model_dump()
+                        st.rerun()
+
+        else:
+            show_comparison(ComparisonResult.model_validate(cmp["result"]))
+            if st.button("Change my priorities"):
+                st.session_state.cmp = None
+                st.rerun()
 
 # ---------------- LLM ----------------
 with tab_llm:

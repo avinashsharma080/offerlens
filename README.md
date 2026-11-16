@@ -105,12 +105,26 @@ START ----+                                          +--> merge --> END
 - Output ends with **Questions to ask HR**; monthly in-hand is payroll-style (tax on
   projected annual income incl. bonuses), with a warning at the 12L rebate cliff.
 
+## Comparison graph (Phase 3)
+```
+START -> interview (pause) -> score -> narrate -> check --ok--> END
+          interrupt()         code      LLM       code  \--retry--/
+```
+- `interview` calls LangGraph's `interrupt()`: the run stops, its state is saved by a
+  checkpointer, and it resumes when the user submits their priorities (0-5 per dimension).
+- Scoring is code (`compare.py`): 7 dimensions, relative to the other offers, weighted by
+  the user's priorities. "Not stated" is neutral, never a penalty.
+- The LLM only explains. Code checks every rupee figure it writes exists in the facts or
+  the pre-computed differences; otherwise it retries, then shows a warning.
+- Structured calls go through `llm.structured()`, which rescues valid answers a provider
+  rejected for small slips (misnamed tool, dangling comma) instead of paying for a retry.
+
 ## Roadmap
 - [x] Project setup, provider switch
 - [x] CTC / tax calculator tools + tests
 - [x] Offer letter extraction agent + validation loop + eval
 - [x] Clause-risk agent with citations + critic loop + eval
-- [ ] Multi-offer comparison + priority interview (human-in-the-loop)
+- [x] Multi-offer comparison + priority interview (human-in-the-loop)
 - [ ] Payslip parser (incl. password-protected PDFs)
 - [ ] Streamlit UI, evals, Langfuse tracing
 - [ ] v2: expense tracker from Gmail transactions

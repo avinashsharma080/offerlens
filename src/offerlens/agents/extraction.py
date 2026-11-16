@@ -76,10 +76,9 @@ class ExtractionResult(BaseModel):
 
 
 def default_extract_fn() -> ExtractFn:
-    from offerlens.llm import get_llm  # imported lazily so tests never need an LLM
+    from offerlens.llm import structured  # imported lazily so tests never need an LLM
 
-    structured = get_llm().with_structured_output(OfferExtraction)
-    return structured.invoke
+    return structured(OfferExtraction)
 
 
 class ExtractionFailed(RuntimeError):

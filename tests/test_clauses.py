@@ -241,3 +241,15 @@ def test_clause_review_survives_salary_extraction_failure():
     res = analyze_offer(LETTER, extract_fn=always_malformed, review_fn=Scripted(GOOD))
     assert res.ctc is None and res.ctc_error
     assert len(res.findings) == 2  # clause review still delivered
+
+
+def test_no_overtime_gap_when_letter_asks_for_no_extra_hours():
+    from offerlens.agents.offer import reconcile_missing_info
+
+    claims = [missing("overtime_on_call"), missing("working_hours")]
+    kept, removed = reconcile_missing_info(claims, OfferTerms(), False, LETTER)
+    assert kept == [] and len(removed) == 2
+
+    long_hours = from_text("Fictional offer. Working hours: 48 hours per week, Monday to Saturday.")
+    kept, _ = reconcile_missing_info(claims, OfferTerms(), False, long_hours)
+    assert len(kept) == 2  # here the question is legitimate

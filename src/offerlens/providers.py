@@ -16,8 +16,12 @@ each provider lists which model names reason. If the setting can't be applied, w
 instead of silently ignoring it.
 """
 
+import json
 import logging
+import re
 from collections.abc import Callable
+
+from pydantic import BaseModel, ValidationError
 
 from offerlens.config import Settings
 
@@ -84,3 +88,38 @@ def provider_kwargs(provider: str, model: str, s: Settings) -> dict:
     """Provider-specific keyword arguments for init_chat_model. Unknown provider -> {}."""
     adapter = ADAPTERS.get(provider)
     return adapter(provider, model, s) if adapter else {}
+
+
+def salvage_structured_output(error: Exception, schema: type[BaseModel]) -> BaseModel | None:
+    """Rescue a good answer from a rejected request, instead of paying for a retry.
+
+    Groq rejects a tool call with HTTP 400 `tool_use_failed` for small slips - e.g. the model
+    naming the tool "ClausesReview" instead of "ClauseReview" - and puts the model's full
+    answer in the error as `failed_generation`. If that answer fits our schema, use it.
+    Returns None when there is nothing usable (other providers, or a truly malformed answer),
+    in which case the caller's normal retry-with-feedback takes over.
+    """
+    body = getattr(error, "body", None)
+    err = body.get("error", body) if isinstance(body, dict) else None
+    raw = err.get("failed_generation") if isinstance(err, dict) else None
+    if not raw:
+        return None
+    for candidate in (raw, _repair_json(raw)):
+        try:
+            data = json.loads(candidate)
+            if isinstance(data, dict) and isinstance(data.get("arguments"), dict):
+                data = data["arguments"]  # {"name": ..., "arguments": {...}}
+            return schema.model_validate(data)
+        except (ValueError, ValidationError):
+            continue
+    return None
+
+
+# A dangling empty string or a trailing comma right before a closing bracket: common slips of
+# small models. Removing them can't change any real value, and the result must still pass the
+# schema, so this is safe.
+_DANGLING = re.compile(r',\s*(?:""\s*)?(?=[}\]])')
+
+
+def _repair_json(raw: str) -> str:
+    return _DANGLING.sub("", raw)

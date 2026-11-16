@@ -84,6 +84,10 @@ def reconcile_missing_info(
                 reason = "the letter offers no stock, so there are no stock details to miss"
             elif f.topic == "salary_structure" and salary_verified:
                 reason = "the salary breakup was found and verified"
+            elif f.topic in ("working_hours", "overtime_on_call") and not EXTRA_HOURS.search(
+                doc.text
+            ):
+                reason = "the letter asks for no extra hours, so there is no overtime gap"
             elif terms is not None:
                 found = {
                     "leave": terms.annual_leave_days,

@@ -76,9 +76,9 @@ class ClauseState(TypedDict, total=False):
 
 
 def default_review_fn() -> ReviewFn:
-    from offerlens.llm import get_llm
+    from offerlens.llm import structured
 
-    return get_llm().with_structured_output(ClauseReview).invoke
+    return structured(ClauseReview)
 
 
 def build_messages(state: ClauseState) -> list[BaseMessage]:

@@ -69,18 +69,20 @@ SAMPLE_CLAUSE_KEY: dict[str, dict[str, set[str]]] = {
         "must_flag": {"joining_bonus_clawback", "notice_period", "variable_pay"},
         "no_red_flag": {"service_bond", "non_compete"},
         "not_missing": {"leave", "salary_structure", "esop", "notice_period", "probation",
-                        "non_compete", "service_bond"},
+                        "non_compete", "service_bond", "working_hours", "overtime_on_call"},
     },
     "QuillPay (sample)": {
         "must_flag": {"service_bond", "non_compete", "esop"},
         "no_red_flag": {"joining_bonus_clawback"},
-        "not_missing": {"salary_structure", "notice_period", "probation", "non_compete"},
+        "not_missing": {"salary_structure", "notice_period", "probation", "non_compete",
+                        "working_hours", "overtime_on_call"},
     },
     "TealByte (sample, monthly table)": {
         "must_flag": set(),
         "no_red_flag": {"joining_bonus_clawback", "service_bond", "non_compete", "notice_period"},
         "not_missing": {"leave", "salary_structure", "esop", "notice_period", "probation",
-                        "non_compete", "service_bond", "joining_bonus_clawback"},
+                        "non_compete", "service_bond", "joining_bonus_clawback",
+                        "working_hours", "overtime_on_call"},
     },
     "Corvexa (sample, fine print)": {
         "must_flag": {"working_hours", "outside_work", "benefits_change", "role_change",

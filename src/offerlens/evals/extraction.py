@@ -37,13 +37,13 @@ def _same(field: str, got, want) -> bool:
 def evaluate(
     model: str | None = None, max_attempts: int = 3, provider: str | None = None
 ) -> dict:
-    from offerlens.llm import get_llm
+    from offerlens.llm import structured
     from offerlens.schemas import OfferExtraction
 
     s = get_settings()
     provider = provider or s.llm_provider
     model_name = model or s.llm_model
-    extract_fn = get_llm(provider, model_name).with_structured_output(OfferExtraction).invoke
+    extract_fn = structured(OfferExtraction, provider, model_name)
     results = []
     for name, path in SAMPLE_FILES.items():
         t0 = time.time()

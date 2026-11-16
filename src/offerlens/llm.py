@@ -10,14 +10,16 @@ Every model returned here is wrapped with:
 - a UsageTracker that logs tokens and enforces optional daily budgets
 """
 
+from collections.abc import Callable
 from pathlib import Path
 
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
 from langchain_core.rate_limiters import InMemoryRateLimiter
+from pydantic import BaseModel
 
 from offerlens.config import get_settings
-from offerlens.providers import provider_kwargs
+from offerlens.providers import provider_kwargs, salvage_structured_output
 from offerlens.usage import UsageTracker
 
 # provider name -> pip extra that installs its LangChain integration
@@ -62,3 +64,26 @@ def get_llm(provider: str | None = None, model: str | None = None) -> BaseChatMo
         raise ImportError(
             f"Provider '{provider}' is not installed. Run: pip install -e \".[{extra}]\""
         ) from e
+
+
+def structured(
+    schema: type[BaseModel], provider: str | None = None, model: str | None = None
+) -> Callable[[list], BaseModel]:
+    """A function that sends messages and returns `schema` filled in by the model.
+
+    All agents use this instead of calling `with_structured_output` themselves, so one place
+    handles provider quirks: if a provider rejects an answer that actually fits the schema
+    (see providers.salvage_structured_output), the answer is rescued instead of retried.
+    """
+    runnable = get_llm(provider, model).with_structured_output(schema)
+
+    def call(messages: list) -> BaseModel:
+        try:
+            return runnable.invoke(messages)
+        except Exception as e:
+            rescued = salvage_structured_output(e, schema)
+            if rescued is None:
+                raise
+            return rescued
+
+    return call
