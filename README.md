@@ -114,10 +114,14 @@ START -> interview (pause) -> score -> narrate -> check --ok--> END
   checkpointer, and it resumes when the user submits their priorities (0-5 per dimension).
 - Scoring is code (`compare.py`): 7 dimensions, relative to the other offers, weighted by
   the user's priorities. "Not stated" is neutral, never a penalty.
-- The LLM only explains. Code checks every rupee figure it writes exists in the facts or
-  the pre-computed differences; otherwise it retries, then shows a warning.
+- The overall verdict is written by **code** from the scores (`compare.summarize`); the
+  LLM only writes pros/cons/negotiation tips. It gets ready-made comparison sentences, and
+  code checks every rupee figure exists in the facts AND points the right way (a real
+  figure called 'higher' when it's lower is caught); otherwise retry, then a warning.
 - Structured calls go through `llm.structured()`, which rescues valid answers a provider
-  rejected for small slips (misnamed tool, dangling comma) instead of paying for a retry.
+  rejected for small slips (misnamed tool, dangling comma, broken wrapper, trailing junk)
+  instead of paying for a retry. `LLM_MAX_RETRIES` lets clients wait out free-tier rate
+  limits instead of crashing.
 
 ## Roadmap
 - [x] Project setup, provider switch

@@ -34,22 +34,37 @@ from offerlens.compare import (
     score_offers,
 )
 from offerlens.schemas import ComparisonNarrative
+from offerlens.validate import _inr
 
 NarrateFn = Callable[[list[BaseMessage]], ComparisonNarrative]
-MONEY_FIELDS = ["stated_ctc", "guaranteed_ctc", "monthly_in_hand_no_bonus",
-                "monthly_in_hand_year1", "first_year_take_home"]
+# Money facts the explanation may compare, with the meaning the LLM must not mix up
+MONEY_LABELS = {
+    "stated_ctc": "CTC stated in the letter",
+    "guaranteed_ctc": "guaranteed CTC (CTC minus variable pay; includes non-cash items)",
+    "monthly_in_hand_no_bonus": "guaranteed monthly in-hand pay (if no bonus is paid)",
+    "monthly_in_hand_year1": "monthly in-hand in year 1 (tax on expected bonuses deducted)",
+    "first_year_take_home": "total take-home in year 1 (incl. expected bonuses)",
+}
+MONEY_FIELDS = list(MONEY_LABELS)
 
 SYSTEM_PROMPT = """You explain a comparison of job offers to the candidate.
 
-You are given FACTS (verified numbers and terms per offer), DIFFERENCES (pre-computed gaps
-between offers), the candidate's PRIORITIES (0-5 per dimension) and SCORES computed from them.
+You are given FACTS (verified numbers and terms per offer), DIFFERENCES (pre-written
+comparisons between offers), the candidate's PRIORITIES (0-5 per dimension) and SCORES.
 
 Rules:
 - Use ONLY the facts given. Never invent a term, benefit or number.
 - Every rupee amount you write must be copied from FACTS or DIFFERENCES. Do not add,
-  subtract, round into new figures or estimate. If you need a gap, use DIFFERENCES.
-- headline: which offer fits their stated priorities best (per SCORES) and the main
-  trade-off. Explain the trade-off; the decision is theirs.
+  subtract, round into new figures or estimate.
+- NEVER work out yourself which offer has more or less money. To compare money, copy the
+  relevant DIFFERENCES sentence. Different money fields mean different things (see
+  MEANINGS) - e.g. guaranteed CTC and guaranteed monthly in-hand pay can favour different
+  offers. Name the field you mean.
+- LEADERS says, per dimension, which offer is better according to the scoring. Never
+  contradict it: e.g. if LEADERS says an offer is better on "Freedom to leave", don't call the
+  other offer freer. Restrictions (longer notice, bonds, clawbacks, non-competes) are always
+  cons for freedom to leave, never pros.
+- The overall verdict is shown separately; you write the details. The decision is theirs.
 - For each offer: up to 4 pros, up to 4 cons, up to 3 concrete negotiation asks. Tie them to
   the candidate's high-priority dimensions first. Use the offer names exactly as given.
 - If salary_verified is false for an offer, or SCORES lists unknowns, say so in caveats.
@@ -74,16 +89,31 @@ class ComparisonResult(BaseModel):
     log: list[str]
 
 
-def differences(facts: list[OfferFacts]) -> dict[str, float]:
-    """Gaps the LLM may quote, so it never has to subtract."""
-    out = {}
+def comparisons(facts: list[OfferFacts]) -> list[tuple[str, OfferFacts, OfferFacts, int]]:
+    """(field, higher offer, lower offer, gap) for every money field where two offers differ."""
+    out = []
     for a, b in combinations(facts, 2):
         for field in MONEY_FIELDS:
             x, y = getattr(a, field), getattr(b, field)
-            if x is not None and y is not None and x != y:
+            if x is not None and y is not None and round(x) != round(y):
                 hi, lo = (a, b) if x > y else (b, a)
-                out[f"{field}: {hi.name} minus {lo.name}"] = round(abs(x - y))
+                out.append((field, hi, lo, round(abs(x - y))))
     return out
+
+
+def differences(facts: list[OfferFacts]) -> dict[str, int]:
+    """Gaps the LLM may quote, so it never has to subtract."""
+    return {f"{field}: {hi.name} minus {lo.name}": gap
+            for field, hi, lo, gap in comparisons(facts)}
+
+
+def difference_sentences(facts: list[OfferFacts]) -> list[str]:
+    """The same gaps, written out so the direction can't be misread."""
+    return [
+        f"{hi.name} has {_inr(gap)} MORE {MONEY_LABELS[field]} than {lo.name} "
+        f"({_inr(getattr(hi, field))} vs {_inr(getattr(lo, field))})."
+        for field, hi, lo, gap in comparisons(facts)
+    ]
 
 
 def allowed_numbers(facts: list[OfferFacts]) -> set[int]:
@@ -103,24 +133,84 @@ PLAIN = re.compile(
 )
 
 
-def check_numbers(text: str, allowed: set[int]) -> list[str]:
-    """Rupee figures in `text` that aren't in the facts. Full figures must match exactly
-    (within Re 1); lakh shorthand ("1.17L") may be rounded by up to 1%."""
-    bad = []
+def leader_sentences(scores: ComparisonScores) -> list[str]:
+    """Per dimension, who the scoring code says is better - so the LLM doesn't re-judge it."""
+    out = []
+    for dim, (label, meaning) in DIMENSIONS.items():
+        leaders = scores.best_per_dimension.get(dim, [])
+        unknown = scores.unknowns.get(dim, [])
+        if leaders:
+            out.append(f"{label} ({meaning}): {' and '.join(leaders)} is better.")
+        elif unknown:
+            out.append(f"{label}: can't compare, the letter doesn't say for {', '.join(unknown)}.")
+        else:
+            out.append(f"{label}: no difference between the offers.")
+    return out
+
+
+def money_values(text: str) -> list[tuple[str, float, float]]:
+    """Every rupee figure in `text` as (as written, value, allowed error). Full figures must
+    match within Re 1; lakh shorthand ("1.17L") may be rounded by up to 1%."""
+    found = []
     for m in LAKH.finditer(text):
         value = float(m.group(1)) * 100_000
-        if not any(abs(value - a) <= 0.01 * a for a in allowed):
-            bad.append(m.group(0))
+        found.append((m.group(0), value, 0.01 * value))
     for m in PLAIN.finditer(LAKH.sub(" ", text)):
         digits = next(g for g in m.groups() if g)
         value = int(digits.replace(",", "") or 0)
-        if value >= 1000 and not any(abs(value - a) <= 1 for a in allowed):
-            bad.append(digits)
-    return bad
+        if value >= 1000:
+            found.append((digits, value, 1))
+    return found
+
+
+def check_numbers(text: str, allowed: set[int]) -> list[str]:
+    """Rupee figures in `text` that aren't in the facts."""
+    return [raw for raw, v, tol in money_values(text)
+            if not any(abs(v - a) <= max(tol, 1) for a in allowed)]
+
+
+UP = re.compile(r"\b(higher|more|greater|larger|bigger|above|exceeds?)\b", re.IGNORECASE)
+DOWN = re.compile(r"\b(lower|less|smaller|below|fewer)\b", re.IGNORECASE)
+
+
+def check_directions(narrative: ComparisonNarrative, facts: list[OfferFacts]) -> list[str]:
+    """Catch real numbers compared the wrong way round, e.g. QuillPay's card saying its
+    guaranteed CTC is 'higher' when NimbusCloud's is higher. Looks at each offer's own
+    pros/cons: if a point quotes one of that offer's money figures (or a gap to another offer)
+    together with exactly one direction word, the facts must agree with that direction."""
+    by_name = {f.name: f for f in facts}
+    issues = []
+    for verdict in narrative.offers:
+        me = by_name.get(verdict.name)
+        if me is None:
+            continue
+        for point in [*verdict.pros, *verdict.cons]:
+            up, down = bool(UP.search(point)), bool(DOWN.search(point))
+            if up == down:  # no direction, or ambiguous ("more leave, lower pay")
+                continue
+            values = money_values(point)
+            for field in MONEY_FIELDS:
+                mine = getattr(me, field)
+                if mine is None:
+                    continue
+                for other in facts:
+                    theirs = getattr(other, field)
+                    if other is me or theirs is None or round(mine) == round(theirs):
+                        continue
+                    gap = abs(mine - theirs)
+                    quoted = any(abs(v - mine) <= max(t, 1) or abs(v - gap) <= max(t, 1)
+                                 for _, v, t in values)
+                    if quoted and up != (mine > theirs):
+                        issues.append(
+                            f'"{point}" (for {me.name}) says {"higher" if up else "lower"}, but '
+                            f"its {MONEY_LABELS[field]} is {_inr(mine)} vs {_inr(theirs)} for "
+                            f"{other.name}. Copy the matching DIFFERENCES sentence instead."
+                        )
+    return issues
 
 
 def narrative_text(n: ComparisonNarrative) -> str:
-    parts = [n.headline, *n.caveats]
+    parts = list(n.caveats)
     for o in n.offers:
         parts += [*o.pros, *o.cons, *o.negotiate]
     return "\n".join(parts)
@@ -132,7 +222,9 @@ def build_messages(state: ComparisonState) -> list[BaseMessage]:
     payload = (
         f"PRIORITIES (0 = don't care, 5 = most important):\n{priorities}\n\n"
         "FACTS:\n" + "\n".join(f.model_dump_json(exclude_none=True) for f in facts) + "\n\n"
-        f"DIFFERENCES:\n{differences(facts)}\n\n"
+        "MEANINGS:\n" + "\n".join(f"- {k}: {v}" for k, v in MONEY_LABELS.items()) + "\n\n"
+        "DIFFERENCES:\n" + "\n".join(f"- {s}" for s in difference_sentences(facts)) + "\n\n"
+        "LEADERS:\n" + "\n".join(f"- {s}" for s in leader_sentences(scores)) + "\n\n"
         "SCORES (0-100, relative to the other offers):\n" + scores.model_dump_json()
     )
     msgs: list[BaseMessage] = [SystemMessage(SYSTEM_PROMPT), HumanMessage(payload)]
@@ -202,6 +294,7 @@ def build_comparison_graph(narrate_fn: NarrateFn | None = None, checkpointer=Non
         bad = check_numbers(narrative_text(narrative), allowed_numbers(state["facts"]))
         if bad:
             issues.append(f"These figures are not in FACTS or DIFFERENCES: {sorted(set(bad))}")
+        issues += check_directions(narrative, state["facts"])
         return {"issues": issues,
                 "log": ["Number check passed" if not issues else "Number check failed: "
                         + "; ".join(issues)]}

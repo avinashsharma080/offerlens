@@ -189,10 +189,8 @@ class OfferVerdict(BaseModel):
 
 
 class ComparisonNarrative(BaseModel):
-    headline: str = Field(
-        description="1-2 sentences: which offer fits the user's stated priorities best and the "
-        "main trade-off. Explain, don't decide for them."
-    )
+    # No headline: the summary of which offer fits best is written by code from the scores
+    # (compare.summarize), because the LLM's version sometimes contradicted them.
     offers: list[OfferVerdict]
     caveats: list[str] = Field(
         default_factory=list,

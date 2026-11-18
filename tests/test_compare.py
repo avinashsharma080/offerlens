@@ -114,7 +114,7 @@ def test_number_check():
 
 def narrative(amount: str = "₹1,16,541") -> ComparisonNarrative:
     return ComparisonNarrative(
-        headline=f"QuillPay fits your priorities: {amount} a month guaranteed.",
+        caveats=[f"QuillPay pays {amount} a month guaranteed."],
         offers=[OfferVerdict(name=NIMBUS, pros=["Joining bonus"], cons=["90 days notice"]),
                 OfferVerdict(name=QUILL, pros=["Remote"], cons=["Bond"], negotiate=["Drop bond"])],
     )
@@ -170,3 +170,57 @@ def test_persistent_invented_number_is_reported_not_hidden():
     res = finish_comparison(graph, "t3", {})
     assert res.narrative is not None
     assert res.number_issues and "1,25,000" in res.number_issues[0]
+
+
+# ---------- right numbers, wrong direction (caught live on 2026-11-19) ----------
+
+def test_wrong_direction_from_live_run_is_caught():
+    from offerlens.agents.comparison import check_directions, difference_sentences
+
+    facts = facts_pair()  # NimbusCloud guaranteed CTC 16,29,400 > QuillPay 15,77,034
+    live = ComparisonNarrative(offers=[
+        OfferVerdict(name=QUILL, cons=[], pros=[
+            "Guaranteed CTC 1,577,034 ₹ (higher than NimbusCloud by 52,366 ₹)"]),
+        OfferVerdict(name=NIMBUS, pros=[], cons=[
+            "Guaranteed CTC 1,629,400 ₹ (lower than QuillPay)"]),
+    ])
+    issues = check_directions(live, facts)
+    assert len(issues) == 2 and all("guaranteed CTC" in i for i in issues)
+    # the pre-written sentence the model should have copied states the true direction
+    assert any(s.startswith(f"{NIMBUS} has ₹52,366 MORE guaranteed CTC")
+               for s in difference_sentences(facts))
+
+
+def test_correct_or_directionless_points_pass():
+    from offerlens.agents.comparison import check_directions
+
+    ok = ComparisonNarrative(offers=[
+        OfferVerdict(name=NIMBUS, cons=["24 days leave is more than most"], pros=[
+            "₹52,366 more guaranteed CTC than QuillPay",
+            "Guaranteed CTC ₹16,29,400",                       # no direction word
+        ]),
+        OfferVerdict(name=QUILL, cons=["Bond: ₹2,00,000 recovery if you leave early"], pros=[
+            "Higher guaranteed monthly pay: ₹1,16,541 vs ₹1,09,009",
+            "Remote work means fewer commutes",                 # no money figure
+        ]),
+    ])
+    assert check_directions(ok, facts_pair()) == []
+
+
+def test_leader_sentences_state_who_is_better_per_dimension():
+    from offerlens.agents.comparison import leader_sentences
+
+    s = leader_sentences(score_offers(facts_pair(), {}))
+    assert any(x.startswith("Freedom to leave") and f"{NIMBUS} is better" in x for x in s)
+    assert any(x.startswith("Guaranteed monthly pay") and f"{QUILL} is better" in x for x in s)
+    assert any(x.startswith("Paid leave: can't compare") for x in s)
+
+
+def test_summary_is_written_by_code_and_follows_priorities():
+    from offerlens.compare import summarize
+
+    s = summarize(score_offers(facts_pair(), {**only("exit_freedom"), "guaranteed_pay": 1}))
+    assert s.startswith(f"{NIMBUS} fits your priorities best")
+    assert f"{NIMBUS} is better on: Freedom to leave." in s
+    assert f"{QUILL} is better on: Guaranteed monthly pay." in s
+    assert "Remote" not in s  # weight 0 -> not mentioned

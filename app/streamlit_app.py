@@ -19,7 +19,7 @@ from offerlens.agents.comparison import (
 )
 from offerlens.agents.extraction import ExtractionResult
 from offerlens.agents.offer import OfferAnalysis, analyze_offer
-from offerlens.compare import DIMENSIONS, build_facts
+from offerlens.compare import DIMENSIONS, build_facts, summarize
 from offerlens.config import get_settings
 from offerlens.ingest import IngestError, from_text, load_document, load_path
 from offerlens.samples import SAMPLE_FILES, SAMPLE_OFFERS
@@ -169,6 +169,7 @@ def show_comparison(res: ComparisonResult) -> None:
     st.markdown("\n".join(md))
     st.caption("Scores are computed by code from the extracted terms. ✓ = best on that "
                "dimension. 'Not stated' counts as neutral, not as a penalty.")
+    st.info(summarize(scores))  # written by code, so it always matches the scores
 
     n = res.narrative
     if n is None:
@@ -177,7 +178,6 @@ def show_comparison(res: ComparisonResult) -> None:
     if res.number_issues:
         st.warning("The explanation below may contain figures that aren't from your letters "
                    "(trust the tables instead): " + " ".join(res.number_issues))
-    st.info(n.headline)
     cols = st.columns(len(n.offers) or 1)
     for col, o in zip(cols, n.offers, strict=False):
         with col, st.container(border=True):

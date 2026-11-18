@@ -20,6 +20,10 @@ class Settings(BaseSettings):
     # Ollama context window. Ollama's default (4096) silently truncates a long offer letter.
     # Bigger = more VRAM; 8192 fits a 4B model on a 4 GB GPU (partly on CPU).
     llm_num_ctx: int = 8192
+    # How often a cloud client retries after rate limits / temporary errors. Clients wait for
+    # the provider's "retry after" time between attempts. Groq's default (2) gives up too soon
+    # on the free tier's 8,000 tokens/minute when two agents run in parallel.
+    llm_max_retries: int = 6
 
     # Free-tier protection (leave empty for no limit, e.g. with Ollama)
     llm_max_requests_per_minute: float | None = None

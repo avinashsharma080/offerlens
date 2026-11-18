@@ -119,6 +119,23 @@ class ComparisonScores(BaseModel):
     unknowns: dict[str, list[str]]  # dimension -> offers where the letter doesn't say
 
 
+def summarize(scores: ComparisonScores) -> str:
+    """The headline, written by code from the scores, so it can never contradict them.
+    Dimensions are listed in order of the user's priority; ones they gave 0 are left out."""
+    top, *rest = scores.ranking
+    totals = " vs ".join(f"{s.total:.0f}" for s in scores.ranking)
+    lines = [f"{top.name} fits your priorities best ({totals})."]
+    ordered = sorted(DIMENSIONS, key=lambda d: scores.weights[d], reverse=True)
+    for s in scores.ranking:
+        wins = [DIMENSIONS[d][0] for d in ordered
+                if scores.weights[d] > 0 and scores.best_per_dimension.get(d) == [s.name]]
+        if wins:
+            lines.append(f"{s.name} is better on: {', '.join(wins)}.")
+    if rest and top.total - rest[0].total < 10:
+        lines.append("It's close: a small change in your priorities could flip the result.")
+    return " ".join(lines)
+
+
 def clean_weights(weights: dict | None) -> dict[str, int]:
     """Fill in defaults and clamp to 0-5, whatever the caller sent."""
     out = {}

@@ -10,6 +10,8 @@ Generic setting -> provider parameter
       ollama                                   -> `reasoning` on/off
   LLM_NUM_CTX
       ollama -> `num_ctx` (cloud providers manage context size themselves)
+  LLM_MAX_RETRIES
+      groq / openai / anthropic / google_genai -> `max_retries` (local Ollama has no rate limits)
 
 Sending reasoning parameters to a NON-reasoning model makes some APIs reject the request, so
 each provider lists which model names reason. If the setting can't be applied, we warn
@@ -66,6 +68,11 @@ def _reasoning_effort_param(provider: str, model: str, s: Settings) -> dict:
     return {"reasoning_effort": effort}
 
 
+def _cloud(provider: str, model: str, s: Settings) -> dict:
+    """Hosted APIs: rate-limit retries (all verified to take `max_retries`) + reasoning effort."""
+    return {"max_retries": s.llm_max_retries, **_reasoning_effort_param(provider, model, s)}
+
+
 def _ollama(provider: str, model: str, s: Settings) -> dict:
     # Ollama only has thinking on/off, so map the effort scale onto it.
     return {
@@ -76,10 +83,10 @@ def _ollama(provider: str, model: str, s: Settings) -> dict:
 
 ADAPTERS: dict[str, Callable[[str, str, Settings], dict]] = {
     "ollama": _ollama,
-    "groq": _reasoning_effort_param,
-    "openai": _reasoning_effort_param,
-    "anthropic": _reasoning_effort_param,
-    "google_genai": _reasoning_effort_param,
+    "groq": _cloud,
+    "openai": _cloud,
+    "anthropic": _cloud,
+    "google_genai": _cloud,
     # "huggingface": no provider-specific knobs yet
 }
 
@@ -104,9 +111,19 @@ def salvage_structured_output(error: Exception, schema: type[BaseModel]) -> Base
     raw = err.get("failed_generation") if isinstance(err, dict) else None
     if not raw:
         return None
-    for candidate in (raw, _repair_json(raw)):
+    repaired = _repair_json(raw)
+    # Where the answer may start: the whole text, or just the "arguments" object when the
+    # wrapper around it is broken (gpt-oss-20b sometimes ends with '}"}' instead of '}}').
+    starts = [(text, text.find("{")) for text in (raw, repaired)]
+    args_at = repaired.find('"arguments"')
+    if args_at != -1:
+        starts.append((repaired, repaired.find("{", args_at)))
+    for text, start in starts:
+        if start == -1:
+            continue
         try:
-            data = json.loads(candidate)
+            # raw_decode reads ONE complete JSON value and ignores anything after it
+            data, _end = json.JSONDecoder().raw_decode(text, start)
             if isinstance(data, dict) and isinstance(data.get("arguments"), dict):
                 data = data["arguments"]  # {"name": ..., "arguments": {...}}
             return schema.model_validate(data)
