@@ -1,15 +1,12 @@
 """OfferLens prototype UI.  Run:  streamlit run app/streamlit_app.py"""
 
-import operator
 import re
 import time
 import uuid
-from functools import reduce
-from itertools import chain
 from pathlib import Path
 
 import streamlit as st
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langgraph.checkpoint.memory import InMemorySaver
 
 from offerlens.agents.comparison import (
     ComparisonResult,
@@ -19,6 +16,7 @@ from offerlens.agents.comparison import (
 )
 from offerlens.agents.extraction import ExtractionResult
 from offerlens.agents.offer import OfferAnalysis, analyze_offer
+from offerlens.agents.qa import ask, build_qa_graph, make_tools
 from offerlens.compare import DIMENSIONS, build_facts, summarize
 from offerlens.config import get_settings
 from offerlens.ingest import IngestError, from_text, load_document, load_path
@@ -26,7 +24,8 @@ from offerlens.samples import SAMPLE_FILES, SAMPLE_OFFERS
 from offerlens.tools import CTCBreakdown, InHandResult, PersonalInputs, compute_in_hand
 from offerlens.usage import summary
 
-st.set_page_config(page_title="OfferLens", page_icon="📄", layout="wide")
+st.set_page_config(page_title="OfferLens", page_icon="📄", layout="wide",
+                   initial_sidebar_state="collapsed")
 settings = get_settings()
 if "analyses" not in st.session_state:
     st.session_state.analyses = {}  # offer name -> OfferAnalysis
@@ -113,6 +112,8 @@ def show_in_hand(r: InHandResult) -> None:
         f"if no bonus is paid at all: **{inr(r.monthly_in_hand_no_bonus)}** · "
         f"tax from year 2: {inr(r.annual_tax_year2)}"
     )
+    st.caption("Pay rent, invest in 80C or expect less bonus? Open **⚙️ Tax settings** "
+               "(the **>** arrow at the top-left) to fine-tune these figures.")
     if r.bonus_tax_note:
         st.warning("💸 " + r.bonus_tax_note.replace("Rs ", "₹"))
 
@@ -246,14 +247,16 @@ def inr(x: float) -> str:
 
 
 # ---------------- sidebar ----------------
+# Hidden by default (see set_page_config): only matters once you look at pay and tax.
 with st.sidebar:
-    st.header("OfferLens")
-    st.caption("Estimates only — not tax-filing advice.")
-    st.subheader("Your situation")
+    st.header("⚙️ Tax settings")
     st.caption(
-        "Facts about you that an offer letter doesn't contain. They change the tax "
-        "(mainly in the old regime) and are applied to every offer in the first two tabs."
+        "**Optional — the defaults are fine to start.** These are facts about *you* that an "
+        "offer letter can't know. They fine-tune the in-hand pay and tax shown in every tab "
+        "(mostly the old regime)."
     )
+    st.caption("Changes apply instantly — there's no Save button. Type a value and press "
+               "Enter, or move the slider.")
     personal = PersonalInputs(
         monthly_rent=st.number_input(
             "Monthly rent (₹)", 0, step=1000, value=0,
@@ -276,19 +279,24 @@ with st.sidebar:
         variable_payout_pct=st.slider(
             "Expected variable payout (%)", 0, 100, 80, step=5,
             help="Offers say 'up to X% variable'. What % do you realistically expect? "
-            "Affects first-year take-home, not monthly in-hand.",
+            "Changes year-1 take-home and the tax deducted each month; the 'if no bonus is "
+            "paid' figure stays the same.",
         )
         / 100,
     )
     st.divider()
-    st.caption(f"LLM: **{settings.llm_provider} / {settings.llm_model}**")
+    st.caption("Estimates only — not tax-filing advice.")
+    st.caption(f"AI model: **{settings.llm_provider} / {settings.llm_model}**")
 
 tab_an, tab_calc, tab_cmp, tab_llm = st.tabs(
-    ["Analyze offer", "CTC → In-hand", "Compare offers", "Ask the LLM"]
+    ["Analyze offer", "CTC → In-hand", "Compare offers", "Ask about your offers"]
 )
 
 # ---------------- analyze (extraction agent) ----------------
 with tab_an:
+    st.markdown("**1.** Choose a sample letter, upload your PDF, or paste the text  →  "
+                "**2.** click **Analyze**  →  **3.** read the salary, clause review and "
+                "questions for HR below.")
     st.caption(
         f"An agent reads the letter with **{settings.llm_provider} / {settings.llm_model}**, "
         "and plain code checks that the numbers add up. If they don't, the agent retries "
@@ -511,27 +519,35 @@ with tab_cmp:
                 st.session_state.cmp = None
                 st.rerun()
 
-# ---------------- LLM ----------------
+# ---------------- Q&A agent (Phase 4) ----------------
 with tab_llm:
-    SYSTEM = (
-        "You are OfferLens, an assistant that explains Indian offer letters, CTC structures "
-        "and salary income tax. Answer in at most 5 short sentences or bullets. Do not "
-        "compute exact salary or tax figures yourself: tell the user to use the "
-        "'CTC → In-hand' tab for numbers."
-    )
     if "chat" not in st.session_state:
-        st.session_state.chat = []  # list of {"role", "content", "meta"}
+        st.session_state.chat = []  # list of {"role", "content", "tools", "meta", "warn"}
+        st.session_state.qa_saver = InMemorySaver()  # conversation memory per thread
+        st.session_state.qa_thread = uuid.uuid4().hex
 
+    loaded = list(st.session_state.analyses)
     top_l, top_r = st.columns([4, 1])
-    top_l.caption(f"Chatting with **{settings.llm_model}**. Calls are logged for usage.")
+    top_l.caption(
+        f"An agent with tools over your analysed offers ({len(loaded)} loaded"
+        + (f": {', '.join(loaded)}" if loaded else " - analyse letters first for offer-specific "
+           "answers") + f"). Model: **{settings.llm_model}**. Try: *What if QuillPay adds "
+        "1 lakh to fixed pay?* or *Which offer is better if I only care about leaving easily?*"
+    )
     if top_r.button("Clear chat"):
         st.session_state.chat = []
+        st.session_state.qa_thread = uuid.uuid4().hex  # new conversation, no memory
 
-    history = st.container(height=420)
+    history = st.container(height=440)
     with history:
         for m in st.session_state.chat:
             with st.chat_message(m["role"]):
                 st.markdown(m["content"])
+                if m.get("warn"):
+                    st.warning(m["warn"])
+                if m.get("tools"):
+                    with st.expander(f"🔧 Used {len(m['tools'])} tool call(s)"):
+                        st.code("\n".join(m["tools"]), language=None)
                 if m.get("meta"):
                     st.caption(m["meta"])
 
@@ -540,46 +556,33 @@ with tab_llm:
         c_in, c_btn = st.columns([6, 1], vertical_alignment="bottom")
         q = c_in.text_input(
             "Your question",
-            placeholder="Ask about CTC, tax regimes, offer clauses…  (Enter to send)",
+            placeholder="Ask about your offers, pay, tax, clauses, what-ifs…  (Enter to send)",
             label_visibility="collapsed",
         )
         sent = c_btn.form_submit_button("Send", type="primary", width="stretch")
     q = q.strip() if sent else ""
     if q:
         st.session_state.chat.append({"role": "user", "content": q})
-        with history:
-            with st.chat_message("user"):
-                st.markdown(q)
-            with st.chat_message("assistant"):
-                from offerlens.llm import get_llm
-
-                msgs = [SystemMessage(SYSTEM)] + [
-                    (HumanMessage if m["role"] == "user" else AIMessage)(m["content"])
-                    for m in st.session_state.chat
-                ]
-                chunks = []
-
-                def tokens():
-                    for c in get_llm().stream(msgs):
-                        chunks.append(c)
-                        yield c.content
-
-                t0 = time.time()
-                try:
-                    stream = tokens()
-                    with st.spinner("Thinking…"):  # first token can be slow if model is loading
-                        first = next(stream, "")
-                    text = st.write_stream(chain([first], stream))
-                    usage = reduce(operator.add, chunks).usage_metadata if chunks else None
-                    out = (usage or {}).get("output_tokens", "?")
-                    meta = f"{time.time() - t0:.1f}s · {out} tokens"
-                    st.caption(meta)
-                    st.session_state.chat.append(
-                        {"role": "assistant", "content": text, "meta": meta}
-                    )
-                except Exception as e:  # noqa: BLE001 - show any provider error in the UI
-                    st.error(f"{type(e).__name__}: {e}")
-                    st.session_state.chat.pop()  # drop the unanswered question
+        # Tools are rebuilt each run over the CURRENT offers; the saver keeps the conversation.
+        graph = build_qa_graph(make_tools(st.session_state.analyses, personal),
+                               checkpointer=st.session_state.qa_saver)
+        t0 = time.time()
+        try:
+            with st.spinner("The agent is working (it may call several tools)…"):
+                res = ask(graph, q, st.session_state.qa_thread)
+        except Exception as e:  # noqa: BLE001 - provider/budget errors shown in the chat
+            st.session_state.chat.append({"role": "assistant",
+                                          "content": f"⚠️ {type(e).__name__}: {e}"})
+        else:
+            warn = None
+            if res["unverified"]:
+                warn = ("These figures couldn't be traced to a calculation, treat them with "
+                        "care: " + ", ".join(res["unverified"]))
+            st.session_state.chat.append({
+                "role": "assistant", "content": res["answer"], "tools": res["tools_used"],
+                "warn": warn, "meta": f"{time.time() - t0:.1f}s",
+            })
+        st.rerun()
 
     with st.expander("Usage log"):
         st.code(summary(Path(settings.usage_log_path)))

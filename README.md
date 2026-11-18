@@ -123,12 +123,25 @@ START -> interview (pause) -> score -> narrate -> check --ok--> END
   instead of paying for a retry. `LLM_MAX_RETRIES` lets clients wait out free-tier rate
   limits instead of crashing.
 
+## Q&A agent (Phase 4) - the first true agent
+```
+START -> agent --tool calls--> tools --> agent ... --answer--> check --ok--> END
+           \--too many steps--> stop          figures not from a tool --> agent (once)
+```
+- The LLM decides which tools to call: `list_offers`, `offer_details`, `what_if_pay`,
+  `what_if_compare`, `income_tax`. Tools are plain, tested code, so every number comes
+  from code; tool errors are sent back to the agent so it can correct itself.
+- Grounding check (code): every rupee figure in the answer must appear in a tool result or
+  the user's own words; otherwise one retry with feedback, then a visible warning.
+- Conversation memory per chat via a checkpointer; step limit stops runaway loops.
+
 ## Roadmap
 - [x] Project setup, provider switch
 - [x] CTC / tax calculator tools + tests
 - [x] Offer letter extraction agent + validation loop + eval
 - [x] Clause-risk agent with citations + critic loop + eval
 - [x] Multi-offer comparison + priority interview (human-in-the-loop)
+- [x] Q&A agent with tools (what-ifs, comparisons, tax)
 - [ ] Payslip parser (incl. password-protected PDFs)
 - [ ] Streamlit UI, evals, Langfuse tracing
 - [ ] v2: expense tracker from Gmail transactions
