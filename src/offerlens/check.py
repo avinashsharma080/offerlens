@@ -16,6 +16,9 @@ from offerlens.llm import get_llm
 
 def main() -> None:
     s = get_settings()  # also loads .env into the environment
+    from offerlens.tracing import setup_tracing
+
+    print(setup_tracing())
     print(f"Provider: {s.llm_provider}   Model: {s.llm_model}")
 
     if s.llm_provider == "groq":

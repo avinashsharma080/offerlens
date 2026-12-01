@@ -90,6 +90,9 @@ def evaluate(
 
 
 def main() -> None:
+    from offerlens.tracing import setup_tracing
+
+    print(setup_tracing())
     p = argparse.ArgumentParser()
     p.add_argument("--provider", help="override LLM_PROVIDER for this run, e.g. ollama")
     p.add_argument("--model", help="override LLM_MODEL for this run")

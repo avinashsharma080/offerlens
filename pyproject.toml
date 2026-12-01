@@ -24,6 +24,13 @@ anthropic = ["langchain-anthropic"]
 ollama = ["langchain-ollama"]
 huggingface = ["langchain-huggingface"]
 ui = ["streamlit>=1.40"]
+# Local tracing UI at http://localhost:6006 (see src/offerlens/tracing.py)
+trace = [
+    "opentelemetry-sdk",                       # app side: collect spans
+    "opentelemetry-exporter-otlp-proto-http",  # app side: send them
+    "openinference-instrumentation-langchain", # app side: hook into LangChain/LangGraph
+    "arize-phoenix",                           # the server + UI (`phoenix serve`)
+]
 dev = ["pytest>=8", "ruff"]
 
 [build-system]

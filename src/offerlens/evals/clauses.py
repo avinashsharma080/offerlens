@@ -84,6 +84,9 @@ def evaluate(
 
 
 def main() -> None:
+    from offerlens.tracing import setup_tracing
+
+    print(setup_tracing())
     import argparse
 
     p = argparse.ArgumentParser()

@@ -22,11 +22,13 @@ from offerlens.config import get_settings
 from offerlens.ingest import IngestError, from_text, load_document, load_path
 from offerlens.samples import SAMPLE_FILES, SAMPLE_OFFERS
 from offerlens.tools import CTCBreakdown, InHandResult, PersonalInputs, compute_in_hand
+from offerlens.tracing import setup_tracing
 from offerlens.usage import summary
 
 st.set_page_config(page_title="OfferLens", page_icon="📄", layout="wide",
                    initial_sidebar_state="collapsed")
 settings = get_settings()
+tracing_status = setup_tracing()  # no-op unless OBSERVABILITY=phoenix
 if "analyses" not in st.session_state:
     st.session_state.analyses = {}  # offer name -> OfferAnalysis
 else:
@@ -287,6 +289,7 @@ with st.sidebar:
     st.divider()
     st.caption("Estimates only — not tax-filing advice.")
     st.caption(f"AI model: **{settings.llm_provider} / {settings.llm_model}**")
+    st.caption(tracing_status)
 
 tab_an, tab_calc, tab_cmp, tab_llm = st.tabs(
     ["Analyze offer", "CTC → In-hand", "Compare offers", "Ask about your offers"]

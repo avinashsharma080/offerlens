@@ -135,6 +135,19 @@ START -> agent --tool calls--> tools --> agent ... --answer--> check --ok--> END
   the user's own words; otherwise one retry with feedback, then a visible warning.
 - Conversation memory per chat via a checkpointer; step limit stops runaway loops.
 
+## Tracing (optional)
+See every graph step, AI call (prompt, answer, tokens, timing) and tool call in a local UI.
+```bash
+pip install -e ".[trace]"     # once
+phoenix serve                 # second terminal -> http://localhost:6006
+```
+Then set `OBSERVABILITY=phoenix` in `.env` and restart the app. Off by default; if Phoenix
+isn't running, the app works normally and says so in the sidebar.
+- `tracing.py` uses plain **OpenTelemetry** (an open standard) plus OpenInference's
+  LangChain instrumentor, so agent code is unchanged and another backend (e.g. Langfuse) can
+  receive the same traces by changing the endpoint.
+- Traces contain the letter text. Phoenix runs locally, so they stay on your machine.
+
 ## Roadmap
 - [x] Project setup, provider switch
 - [x] CTC / tax calculator tools + tests
@@ -143,5 +156,5 @@ START -> agent --tool calls--> tools --> agent ... --answer--> check --ok--> END
 - [x] Multi-offer comparison + priority interview (human-in-the-loop)
 - [x] Q&A agent with tools (what-ifs, comparisons, tax)
 - [ ] Payslip parser (incl. password-protected PDFs)
-- [ ] Streamlit UI, evals, Langfuse tracing
+- [x] Streamlit UI, evals, tracing (Phoenix, OpenTelemetry)
 - [ ] v2: expense tracker from Gmail transactions

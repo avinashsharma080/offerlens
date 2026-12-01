@@ -25,6 +25,12 @@ class Settings(BaseSettings):
     # on the free tier's 8,000 tokens/minute when two agents run in parallel.
     llm_max_retries: int = 6
 
+    # Tracing: "off" or "phoenix" (local UI at http://localhost:6006, data stays on this
+    # machine). Needs: pip install -e ".[trace]" and `phoenix serve` running. See tracing.py.
+    observability: Literal["off", "phoenix"] = "off"
+    phoenix_endpoint: str = "http://localhost:6006/v1/traces"
+    trace_project: str = "offerlens"
+
     # Free-tier protection (leave empty for no limit, e.g. with Ollama)
     llm_max_requests_per_minute: float | None = None
     llm_daily_request_limit: int | None = None
