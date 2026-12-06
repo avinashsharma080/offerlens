@@ -210,3 +210,39 @@ class JudgeVerdict(BaseModel):
 
 class JudgeReport(BaseModel):
     verdicts: list[JudgeVerdict]
+
+
+class PayslipExtraction(BaseModel):
+    """One month's payslip. Copy amounts EXACTLY as written (monthly figures); None = not shown."""
+
+    company_name: str | None = None
+    pay_month: int | None = Field(None, ge=1, le=12, description="Month number, 1-12")
+    pay_year: int | None = None
+    days_in_month: float | None = Field(None, description="Working/calendar days in the month")
+    days_paid: float | None = Field(None, description="Paid days (days in month minus LOP)")
+
+    basic: float | None = None
+    hra: float | None = None
+    special_allowance: float | None = Field(None, description="Special / flexi allowance")
+    other_earnings: float | None = Field(
+        None, description="Sum of any OTHER regular earnings lines (conveyance, LTA...)")
+    one_time_earnings: float | None = Field(
+        None, description="Bonus, arrears, joining bonus or reimbursements paid this month")
+    gross_earnings_stated: float | None = Field(None, description="Gross / total earnings line")
+
+    employee_pf: float | None = Field(None, description="Employee's own PF contribution")
+    professional_tax: float | None = None
+    income_tax: float | None = Field(None, description="Income tax / TDS deducted this month")
+    other_deductions: float | None = Field(
+        None, description="Sum of any OTHER deductions (canteen, insurance, loans, LWF...)")
+    other_deduction_labels: list[str] = Field(
+        default_factory=list, description="Names of those other deductions, as written")
+    total_deductions_stated: float | None = None
+    net_pay_stated: float | None = Field(None, description="Net pay / take-home credited")
+
+    # Year-to-date (financial year, April onwards), only if the slip has a YTD column
+    income_tax_ytd: float | None = Field(
+        None, description="Income tax deducted so far this financial year (YTD column)")
+    one_time_earnings_ytd: float | None = Field(
+        None, description="Sum of the YTD column for bonus / arrears / one-time lines "
+        "(e.g. Performance Bonus paid earlier this year), even if this month shows '-'")

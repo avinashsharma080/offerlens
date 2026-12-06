@@ -5,7 +5,7 @@ Used as UI presets, and as the answer key for the extraction eval.
 
 from pathlib import Path
 
-from offerlens.schemas import OfferTerms
+from offerlens.schemas import OfferTerms, PayslipExtraction
 from offerlens.tools.salary import CTCBreakdown
 
 SAMPLES_DIR = Path(__file__).resolve().parents[2] / "samples" / "offers"
@@ -137,4 +137,35 @@ SAMPLE_TERMS: dict[str, OfferTerms] = {
         probation_months=3,
         annual_leave_days=21,
     ),
+}
+
+
+# ---------- payslips (fictional): file, the offer they belong to, and the answer key ----------
+
+PAYSLIPS_DIR = SAMPLES_DIR.parent / "payslips"
+
+SAMPLE_PAYSLIPS: dict[str, dict] = {
+    "QuillPay Dec 2026 (sample, correct)": {
+        "file": PAYSLIPS_DIR / "payslip_quillpay_2026-12.md",
+        "offer": "QuillPay (sample)",
+        "expected": PayslipExtraction(
+            company_name="QuillPay Fintech Pvt. Ltd.", pay_month=12, pay_year=2026,
+            days_in_month=31, days_paid=31,
+            basic=55_000, hra=22_000, special_allowance=49_974, gross_earnings_stated=126_974,
+            employee_pf=1_800, professional_tax=200, income_tax=9_382,
+            total_deductions_stated=11_382, net_pay_stated=115_592,
+        ),
+    },
+    "NimbusCloud Nov 2026 (sample, has problems)": {
+        "file": PAYSLIPS_DIR / "payslip_nimbuscloud_2026-11.md",
+        "offer": "NimbusCloud (sample)",
+        "expected": PayslipExtraction(
+            company_name="NimbusCloud Technologies Pvt. Ltd.", pay_month=11, pay_year=2026,
+            days_in_month=30, days_paid=30,
+            basic=60_000, hra=28_000, special_allowance=34_447, gross_earnings_stated=122_447,
+            employee_pf=7_200, professional_tax=200, income_tax=18_500,
+            other_deductions=1_500, other_deduction_labels=["Canteen Recovery"],
+            total_deductions_stated=27_400, net_pay_stated=95_047,
+        ),
+    },
 }

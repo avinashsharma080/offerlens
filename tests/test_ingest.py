@@ -71,3 +71,16 @@ def test_scanned_or_empty_pdf_explains_ocr():
 def test_unsupported_type():
     with pytest.raises(IngestError, match="Unsupported"):
         load_document(b"hello", "offer.docx")
+
+
+def test_pdf_encrypted_with_empty_open_password_needs_no_password():
+    # Common for payslips: opens in any viewer, encryption only restricts editing/printing
+    import io
+
+    from pypdf import PdfReader
+
+    w = PdfWriter(clone_from=PdfReader(io.BytesIO(make_pdf(LINES))))
+    w.encrypt(user_password="", owner_password="payroll-owner-secret", algorithm="AES-256")
+    buf = io.BytesIO()
+    w.write(buf)
+    assert "Notice: 30 days" in load_document(buf.getvalue(), "payslip.pdf").text

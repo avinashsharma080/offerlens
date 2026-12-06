@@ -53,7 +53,10 @@ def _read_pdf(data: bytes, password: str | None) -> tuple[str, int]:
         reader = PdfReader(io.BytesIO(data))
     except PdfReadError as e:
         raise IngestError(f"Not a readable PDF: {e}") from e
-    if reader.is_encrypted:
+    # Many PDFs (payslips especially) are "encrypted" with an EMPTY open password: anyone can
+    # open them, the encryption only restricts editing/printing. So try "" first and only ask
+    # the user when the file really needs a password to open.
+    if reader.is_encrypted and not reader.decrypt(""):
         if not password:
             raise IngestError("This PDF is password-protected. Enter its password.")
         if not reader.decrypt(password):

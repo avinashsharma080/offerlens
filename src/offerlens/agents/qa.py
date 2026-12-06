@@ -168,7 +168,8 @@ def make_tools(offers: dict[str, OfferAnalysis], personal: PersonalInputs) -> li
     ) -> str:
         """Recalculate in-hand pay and income tax for one offer, before and after changes.
         extra_fixed_pay_per_year: e.g. a negotiated raise of 100000 added to fixed pay.
-        variable_payout_percent: expected bonus payout, 0-100. joining_bonus: a different
+        variable_payout_percent: expected bonus payout as % of target, 0-150 (above 100
+        with a strong rating). joining_bonus: a different
         joining bonus amount. monthly_rent: rent paid (affects HRA in the old regime).
         regime: force old/new tax regime or pick the cheaper one (auto)."""
         name, a = find(offer)

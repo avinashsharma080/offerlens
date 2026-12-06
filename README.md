@@ -135,6 +135,29 @@ START -> agent --tool calls--> tools --> agent ... --answer--> check --ok--> END
   the user's own words; otherwise one retry with feedback, then a visible warning.
 - Conversation memory per chat via a checkpointer; step limit stops runaway loops.
 
+## Payslip check
+Upload a payslip (password-protected PDFs work), and check it against the offer it belongs to.
+```
+START -> extract -> validate --adds up--> END     then, in code: check_against_offer()
+            ^          |
+            +--retry---+  (earnings/deductions/net don't add up -> feedback)
+```
+- Two separate checks: **does the slip add up?** (a failure = the AI misread it -> retry) and
+  **does it match the offer?** (a difference = a question for HR, not an AI error).
+- Each line vs the offer ÷ 12 (adjusted for unpaid days): Basic, HRA, Special, PF, tax
+  deducted (flagged beyond ±30% of the payroll-style estimate), unexplained deductions.
+- **After appraisals** (offer letter out of date): "Compare with: My current salary" rebuilds
+  today's salary from the payslip (pay × 12 + employer PF + 4.81% gratuity). Enter the total
+  CTC from your latest revision letter and the rest is treated as the bonus target; then tax
+  deducted is checked against the tax on your *current* salary. On the samples, payslip + total
+  CTC recovers the offer's bonus target to the rupee.
+- **Whole-year tax from YTD columns**: when a slip shows year-to-date tax and bonus, the check
+  compares tax due on (pay × 12 + bonus already paid) with tax deducted so far + remaining
+  months. A bonus paid earlier raises later months' tax, which a month-by-month check wrongly
+  flags as over-deduction.
+- Eval (`python -m offerlens.evals.payslip`): 100% field accuracy on both models, and exactly
+  the planted problems flagged on the fictional samples.
+
 ## LLM-as-judge (clause review)
 Code (`critic.py`) proves a quote **exists**; it can't tell whether the quote **supports** the
 claim (real case: "Positive: remote work" quoting "This role is based in the office").
@@ -168,6 +191,6 @@ isn't running, the app works normally and says so in the sidebar.
 - [x] Clause-risk agent with citations + critic loop + eval
 - [x] Multi-offer comparison + priority interview (human-in-the-loop)
 - [x] Q&A agent with tools (what-ifs, comparisons, tax)
-- [ ] Payslip parser (incl. password-protected PDFs)
+- [x] Payslip parser + check against the offer
 - [x] Streamlit UI, evals, tracing (Phoenix, OpenTelemetry)
 - [ ] v2: expense tracker from Gmail transactions

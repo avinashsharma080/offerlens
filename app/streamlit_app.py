@@ -16,11 +16,13 @@ from offerlens.agents.comparison import (
 )
 from offerlens.agents.extraction import ExtractionResult
 from offerlens.agents.offer import OfferAnalysis, analyze_offer
+from offerlens.agents.payslip import PayslipResult, read_payslip
 from offerlens.agents.qa import ask, build_qa_graph, make_tools
 from offerlens.compare import DIMENSIONS, build_facts, summarize
 from offerlens.config import get_settings
 from offerlens.ingest import IngestError, from_text, load_document, load_path
-from offerlens.samples import SAMPLE_FILES, SAMPLE_OFFERS
+from offerlens.payslip import check_against_offer, estimate_from_payslip
+from offerlens.samples import SAMPLE_FILES, SAMPLE_OFFERS, SAMPLE_PAYSLIPS
 from offerlens.tools import CTCBreakdown, InHandResult, PersonalInputs, compute_in_hand
 from offerlens.tracing import setup_tracing
 from offerlens.usage import summary
@@ -288,10 +290,12 @@ with st.sidebar:
             help="Premium you pay yourself for health insurance — old regime only.",
         ),
         variable_payout_pct=st.slider(
-            "Expected variable payout (%)", 0, 100, 80, step=5,
-            help="Offers say 'up to X% variable'. What % do you realistically expect? "
-            "Changes year-1 take-home and the tax deducted each month; the 'if no bonus is "
-            "paid' figure stays the same.",
+            "Bonus you expect to actually get (% of target)", 0, 150, 80, step=5,
+            help="CTC includes the bonus TARGET, but the payout depends on ratings and company "
+            "results: it can be below 100% or, with a strong rating, above it. For a new offer "
+            "~80% is a realistic guess; for your current job use what you've actually been "
+            "getting. Changes year-1 take-home and the tax deducted each month; the 'if no "
+            "bonus is paid' figure stays the same.",
         )
         / 100,
     )
@@ -300,8 +304,8 @@ with st.sidebar:
     st.caption(f"AI model: **{settings.llm_provider} / {settings.llm_model}**")
     st.caption(tracing_status)
 
-tab_an, tab_calc, tab_cmp, tab_llm = st.tabs(
-    ["Analyze offer", "CTC → In-hand", "Compare offers", "Ask about your offers"]
+tab_an, tab_calc, tab_cmp, tab_pay, tab_llm = st.tabs(
+    ["Analyze offer", "CTC → In-hand", "Compare offers", "Check payslip", "Ask about your offers"]
 )
 
 # ---------------- analyze (extraction agent) ----------------
@@ -479,12 +483,37 @@ with tab_cmp:
     st.divider()
     st.markdown("### Which offer fits *you*?")
     full = [n for n in chosen if n in analysed]
-    if len(full) < 2:
-        st.info(
-            "This compares clauses and terms too, so it needs at least two offers you've run "
-            "through the **Analyze offer** tab (the sample letters work). Selected and "
-            f"analysed so far: {len(full)}."
+    # Selected sample letters that haven't been through the clause review yet
+    missing = [n for n in chosen if n not in analysed and n in SAMPLE_FILES]
+    if len(chosen) < 2:
+        st.info("Pick at least two offers above to compare them by what matters to you.")
+    elif missing:
+        st.caption(
+            f"This also compares notice periods, bonds and red flags, so {len(missing)} of the "
+            "selected offers will be analysed first (about 5–8k tokens each). An agent then asks "
+            "what matters to you, scores the offers with plain code, and explains the trade-offs."
         )
+        if st.button(f"Compare {len(chosen)} offers", type="primary", key="cmp_go_analyze"):
+            failed = []
+            with st.status(f"Analysing {len(missing)} offer(s)…", expanded=True) as status:
+                for n in missing:
+                    status.write(f"Analysing {n}…")
+                    try:
+                        a = analyze_offer(load_path(SAMPLE_FILES[n]))
+                    except Exception as e:  # noqa: BLE001 - provider/budget errors shown in UI
+                        failed.append(f"{n}: {type(e).__name__}: {e}")
+                        break
+                    if a.ctc is None:
+                        failed.append(f"{n}: the salary couldn't be read")
+                        continue
+                    st.session_state.analyses[n] = a  # keyed by the name you selected
+                status.update(label="Analysis finished" if not failed else "Analysis stopped",
+                              state="error" if failed else "complete")
+            if failed:
+                st.error("Couldn't analyse: " + "; ".join(failed))
+            else:
+                st.session_state.cmp_autostart = True  # go straight to the priority questions
+                st.rerun()
     else:
         cmp = st.session_state.get("cmp")
         if cmp and cmp["names"] != full:  # selection changed: start over
@@ -493,7 +522,8 @@ with tab_cmp:
         if cmp is None:
             st.caption("An agent will ask what matters to you, score the offers with plain "
                        "code, then explain the trade-offs.")
-            if st.button("Compare by my priorities", type="primary"):
+            start = st.session_state.pop("cmp_autostart", False)
+            if st.button(f"Compare {len(full)} offers", type="primary", key="cmp_go") or start:
                 if "cmp_graph" not in st.session_state:
                     st.session_state.cmp_graph = build_comparison_graph()
                 facts = [build_facts(n, st.session_state.analyses[n], personal) for n in full]
@@ -530,6 +560,136 @@ with tab_cmp:
             if st.button("Change my priorities"):
                 st.session_state.cmp = None
                 st.rerun()
+
+# ---------------- payslip check ----------------
+with tab_pay:
+    st.markdown("**1.** Choose a sample payslip, upload yours, or paste its text  →  **2.** click "
+                "**Read payslip**  →  **3.** pick the offer it belongs to and see what matches.")
+    psrc = st.radio("Payslip", ["Sample payslip", "Upload PDF / text", "Paste text"],
+                    horizontal=True, key="pay_src")
+    pupload, ppassword, ppasted, psample = None, None, "", None
+    if psrc == "Upload PDF / text":
+        pupload = st.file_uploader("Payslip", type=["pdf", "txt", "md"], key="pay_file")
+        ppassword = st.text_input(
+            "PDF password (only if it's locked)", type="password", key="pay_pw",
+            help="Many payslips are locked with a PAN- or birth-date-based password. It's used "
+                 "only to open the file on this computer.") or None
+    elif psrc == "Paste text":
+        ppasted = st.text_area("Paste the payslip text", height=200, key="pay_text")
+    else:
+        psample = st.selectbox("Fictional sample", list(SAMPLE_PAYSLIPS), key="pay_sample")
+
+    if st.button("Read payslip", type="primary", key="pay_go"):
+        pdoc = None
+        try:
+            if pupload is not None:
+                pdoc = load_document(pupload.getvalue(), pupload.name, ppassword)
+            elif ppasted.strip():
+                pdoc = from_text(ppasted, "pasted payslip")
+            elif psample:
+                pdoc = load_path(SAMPLE_PAYSLIPS[psample]["file"])
+            else:
+                st.warning("Add a payslip first.")
+        except IngestError as e:
+            st.error(str(e))
+        if pdoc is not None:
+            with st.spinner("Reading the payslip…"):
+                try:
+                    pres = read_payslip(pdoc)
+                except Exception as e:  # noqa: BLE001 - provider/budget errors shown in UI
+                    st.error(f"{type(e).__name__}: {e}")
+                else:
+                    st.session_state.payslip_result = pres.model_dump()
+                    st.session_state.payslip_offer_hint = (
+                        SAMPLE_PAYSLIPS[psample]["offer"] if psample else None)
+
+    saved = st.session_state.get("payslip_result")
+    if saved:
+        pres = PayslipResult.model_validate(saved)
+        ps = pres.payslip
+        if ps is None:
+            st.error("The payslip couldn't be read. Try pasting its text instead.")
+        else:
+            when = (f"{ps.pay_month:02d}/{ps.pay_year}" if ps.pay_month and ps.pay_year else "")
+            st.subheader(f"{ps.company_name or 'Payslip'} {when}".strip())
+            if pres.needs_review:
+                st.warning("The payslip's own numbers didn't add up after "
+                           f"{pres.attempts} attempts, so check these figures against it:\n\n- "
+                           + "\n- ".join(pres.report.errors))
+            else:
+                st.success(f"Read and verified: earnings, deductions and net pay add up "
+                           f"({pres.attempts} attempt(s)).")
+            for w in pres.report.warnings:
+                st.info(w)
+
+            offers = all_offers()
+            hint = st.session_state.get("payslip_offer_hint")
+            current = "My current salary (no offer letter needed)"
+            options = [current, *offers, "Don't compare"]
+            choice = st.selectbox(
+                "Compare with", options,
+                index=options.index(hint) if hint in options else 0, key="pay_offer",
+                help="After appraisals your offer letter is out of date: use 'My current "
+                     "salary' to check this payslip against itself and your latest CTC.")
+
+            def show_check(check, expected_label: str, skip_components: bool = False) -> None:
+                icon = {"ok": "✅", "differs": "⚠️", "info": "ℹ️"}
+                md = [f"| | Item | {expected_label} | Payslip | Note |", "|:-:|---|--:|--:|---|"]
+                for line in check.lines:
+                    if skip_components and line.item in ("Basic", "HRA", "Special allowance"):
+                        continue  # rebuilt from this very payslip: always equal
+                    exp = inr(line.expected) if line.expected is not None else "—"
+                    act = inr(line.actual) if line.actual is not None else "—"
+                    md.append(f"| {icon[line.status]} | {line.item} | {exp} | {act} | {line.note} |")
+                st.markdown("\n".join(md))
+                if check.problems:
+                    st.warning(f"{len(check.problems)} thing(s) look off.")
+                else:
+                    st.success("Nothing looks off on this payslip.")
+                if check.hr_questions:
+                    st.markdown("### 💬 Questions for HR / payroll")
+                    st.markdown("\n".join(f"{i}. {q}" for i, q in
+                                          enumerate(check.hr_questions, 1)))
+
+            if choice == current:
+                stated = st.number_input(
+                    "Your current annual CTC (from your latest appraisal / revision letter)",
+                    0, step=1000, value=0, key="pay_ctc",
+                    help="Optional. Without it we can't tell what your bonus target is, so the "
+                         "tax estimate leaves the bonus out.")
+                est = estimate_from_payslip(ps, stated or None)
+                rows = [
+                    ("Fixed pay (this month's regular pay × 12)", inr(est.fixed_annual)),
+                    ("Employer PF (assumed equal to your PF)", inr(est.employer_pf)),
+                    ("Gratuity (4.81% of basic)", inr(est.gratuity)),
+                    ("**Estimated CTC without bonus**", f"**{inr(est.estimated_without_bonus)}**"),
+                ]
+                if est.stated_ctc:
+                    rows.append(("Your CTC (as entered)", inr(est.stated_ctc)))
+                if est.remainder is not None and est.remainder >= 0:
+                    rows.append(("**Rest of your CTC → likely yearly bonus target**",
+                                 f"**{inr(est.remainder)}**"))
+                st.markdown("#### Your salary, rebuilt from this payslip")
+                st.markdown(md_table(rows, ("", "Per year")))
+                for w in est.warnings:
+                    st.warning(w)
+                with st.expander("Assumptions"):
+                    st.markdown("\n".join(f"- {a}" for a in est.assumptions))
+                st.markdown("#### Is the right tax being deducted?")
+                show_check(check_against_offer(ps, est.ctc, personal),
+                           "Expected (current salary)", skip_components=True)
+                st.caption("Expected tax = the yearly tax on the salary above (incl. the bonus "
+                           "target, using your ⚙️ Tax settings) ÷ 12. Tax deducted can differ by "
+                           "±30% for normal reasons (declarations, mid-year changes), so only "
+                           "bigger gaps are flagged.")
+            elif choice != "Don't compare":
+                show_check(check_against_offer(ps, offers[choice], personal),
+                           "Offer says (this month)")
+                st.caption("Expected figures come from the offer ÷ 12 (adjusted for unpaid days) "
+                           "and the tax calculator, using your ⚙️ Tax settings. Tax deducted can "
+                           "differ by ±30% for normal reasons, so only bigger gaps are flagged.")
+        with st.expander("Agent log"):
+            st.code("\n".join(pres.log))
 
 # ---------------- Q&A agent (Phase 4) ----------------
 with tab_llm:
