@@ -25,6 +25,11 @@ class Settings(BaseSettings):
     # on the free tier's 8,000 tokens/minute when two agents run in parallel.
     llm_max_retries: int = 6
 
+    # LLM-as-judge: a second AI call checks each clause finding against its quote (judge.py).
+    # Costs one extra call per analysis. judge_model empty = same model as LLM_MODEL.
+    llm_judge: bool = True
+    judge_model: str | None = None
+
     # Tracing: "off" or "phoenix" (local UI at http://localhost:6006, data stays on this
     # machine). Needs: pip install -e ".[trace]" and `phoenix serve` running. See tracing.py.
     observability: Literal["off", "phoenix"] = "off"

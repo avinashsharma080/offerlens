@@ -11,7 +11,7 @@ Each branch is its own compiled LangGraph, wrapped in a node (a "subgraph").
 import operator
 import re
 from collections.abc import Callable
-from typing import Annotated, TypedDict
+from typing import Annotated, Literal, TypedDict
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
@@ -20,6 +20,7 @@ from pydantic import BaseModel
 from offerlens.agents.clauses import ReviewFn, build_clause_graph
 from offerlens.agents.extraction import ExtractFn, ExtractionResult, build_extraction_graph
 from offerlens.ingest import Document
+from offerlens.judge import JudgedOut, JudgeFn
 from offerlens.schemas import Finding, OfferTerms
 
 KIND_ORDER = {"red_flag": 0, "caution": 1, "missing_info": 2, "positive": 3}
@@ -31,6 +32,7 @@ class OfferState(TypedDict, total=False):
     ctc_error: str | None
     findings: list[Finding]
     dropped: list[Finding]
+    judged_out: list[JudgedOut]
     summary: str | None
     hr_questions: list[str]
     log: Annotated[list[str], operator.add]
@@ -41,6 +43,7 @@ class OfferAnalysis(BaseModel):
     ctc_error: str | None = None
     findings: list[Finding]
     dropped: list[Finding]
+    judged_out: list[JudgedOut] = []
     summary: str | None
     hr_questions: list[str] = []
     log: list[str]
@@ -162,9 +165,10 @@ def _missing_info_checks(ctc: ExtractionResult | None, findings: list[Finding]) 
     return extra
 
 
-def build_offer_graph(extract_fn: ExtractFn | None = None, review_fn: ReviewFn | None = None):
+def build_offer_graph(extract_fn: ExtractFn | None = None, review_fn: ReviewFn | None = None,
+                      judge_fn: JudgeFn | None | Literal["auto"] = "auto"):
     ctc_graph = build_extraction_graph(extract_fn)
-    clause_graph = build_clause_graph(review_fn)
+    clause_graph = build_clause_graph(review_fn, judge_fn)
 
     def extract_ctc(state: OfferState, config: RunnableConfig) -> OfferState:
         out = ctc_graph.invoke(
@@ -189,6 +193,7 @@ def build_offer_graph(extract_fn: ExtractFn | None = None, review_fn: ReviewFn |
         return {
             "findings": out.get("findings", []),
             "dropped": out.get("dropped", []),
+            "judged_out": out.get("judged_out", []),
             "summary": out.get("summary"),
             "log": ["[Clauses] " + line for line in out.get("log", [])],
         }
@@ -228,9 +233,10 @@ def analyze_offer(
     extract_fn: ExtractFn | None = None,
     review_fn: ReviewFn | None = None,
     on_step: Callable[[str], object] | None = None,
+    judge_fn: JudgeFn | None | Literal["auto"] = "auto",
 ) -> OfferAnalysis:
     """Run the full graph. `on_step` gets live progress lines from inside both branches."""
-    graph = build_offer_graph(extract_fn, review_fn)
+    graph = build_offer_graph(extract_fn, review_fn, judge_fn)
     final: OfferState = {"log": []}
     prefixes = {"extract_ctc": "[Salary] ", "review_clauses": "[Clauses] "}
     for namespace, update in graph.stream(
@@ -255,6 +261,7 @@ def analyze_offer(
         ctc_error=final.get("ctc_error"),
         findings=final.get("findings", []),
         dropped=final.get("dropped", []),
+        judged_out=final.get("judged_out", []),
         summary=final.get("summary"),
         hr_questions=final.get("hr_questions", []),
         log=final["log"],

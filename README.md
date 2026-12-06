@@ -135,6 +135,19 @@ START -> agent --tool calls--> tools --> agent ... --answer--> check --ok--> END
   the user's own words; otherwise one retry with feedback, then a visible warning.
 - Conversation memory per chat via a checkpointer; step limit stops runaway loops.
 
+## LLM-as-judge (clause review)
+Code (`critic.py`) proves a quote **exists**; it can't tell whether the quote **supports** the
+claim (real case: "Positive: remote work" quoting "This role is based in the office").
+`judge.py` adds one narrow AI call that reads every claim next to its quote and surrounding
+lines and answers yes / partly / no:
+- **yes** kept; **partly** kept with the checker's note; **no** set aside in "check these
+  yourself" with the reason (never silently deleted).
+- **Fails open**: if the judge errors or skips a claim, findings are kept unchanged.
+- Eval with labelled right/wrong claims (`python -m offerlens.evals.judge`): 16/16 on both
+  gpt-oss-120b and gpt-oss-20b (7/7 wrong claims caught, 0/9 false alarms). Default judge:
+  `JUDGE_MODEL=openai/gpt-oss-20b` (cheaper, own quota, a different model checking the main
+  one). About +20% tokens per analysis; `LLM_JUDGE=false` turns it off.
+
 ## Tracing (optional)
 See every graph step, AI call (prompt, answer, tokens, timing) and tool call in a local UI.
 ```bash

@@ -215,19 +215,28 @@ def show_clauses(analysis: OfferAnalysis) -> None:
                     st.markdown(f"> *L{f.line}:* “{f.quote}”")
                 if f.ask_hr:
                     st.caption(f"💬 Ask HR: {f.ask_hr}")
-    if analysis.dropped:
-        # Not shown as findings (the quote couldn't be verified, so it may be invented), but
-        # not silently hidden either: scanned letters can garble a real clause's text.
-        with st.expander(f"🔍 {len(analysis.dropped)} unverified finding(s) — check these "
-                         "yourself"):
-            st.caption(
-                "The AI raised these, but its quotes couldn't be found in the letter's text. "
-                "They may be made up, or the letter's text may be garbled (common with "
-                "scanned PDFs). Look for them in the original letter before relying on them."
-            )
-            for f in analysis.dropped:
-                st.markdown(f"- **{f.title}** — {f.explanation}  \n  _AI's quote:_ "
-                            f"“{f.quote or 'none given'}”")
+    doubted = len(analysis.dropped) + len(analysis.judged_out)
+    if doubted:
+        # Not shown as findings, but never silently hidden: scanned letters can garble a real
+        # clause, and a checker can be wrong too.
+        with st.expander(f"🔍 {doubted} finding(s) set aside — check these yourself"):
+            if analysis.judged_out:
+                st.caption(
+                    "**The checker doesn't think the letter supports these.** A second AI "
+                    "compared each claim with the exact text it quotes. Read the quote yourself."
+                )
+                for j in analysis.judged_out:
+                    f = j.finding
+                    st.markdown(f"- **{f.title}** — {f.explanation}  \n  _Quote (L{f.line}):_ "
+                                f"“{f.quote}”  \n  _Checker:_ {j.reason}")
+            if analysis.dropped:
+                st.caption(
+                    "**Quotes not found in the letter.** They may be made up, or the letter's "
+                    "text may be garbled (common with scanned PDFs). Look in the original."
+                )
+                for f in analysis.dropped:
+                    st.markdown(f"- **{f.title}** — {f.explanation}  \n  _AI's quote:_ "
+                                f"“{f.quote or 'none given'}”")
 
     if analysis.hr_questions:
         st.markdown("### 💬 Questions to ask HR before signing")

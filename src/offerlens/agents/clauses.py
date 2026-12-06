@@ -1,16 +1,17 @@
 """Phase 2 agent: Clause analyst <-> Citation critic loop.
 
-    START -> analyze -> check --all quotes verified-----------> finalize -> END
+    START -> analyze -> check --all quotes verified--> finalize -> judge -> END
                 ^          |
                 +--retry---+  (unverifiable quotes sent back as feedback)
-                           +--attempts exhausted--------------> finalize  (drops what failed)
+                           +--attempts exhausted-----> finalize  (sets aside what failed)
 
-Rule: the user never sees a claim whose quote isn't in the letter.
+Rule: the user never sees a claim whose quote isn't in the letter (critic.py, code), or
+whose quote doesn't support it (judge.py, a second AI call that fails open).
 """
 
 import operator
 from collections.abc import Callable
-from typing import Annotated, TypedDict
+from typing import Annotated, Literal, TypedDict
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
@@ -18,6 +19,7 @@ from langgraph.graph import END, START, StateGraph
 from offerlens.agents.extraction import is_format_error
 from offerlens.critic import CitationIndex, CritiqueResult, critique, feedback
 from offerlens.ingest import Document
+from offerlens.judge import JudgedOut, JudgeFn, default_judge_fn, judge_findings
 from offerlens.schemas import ClauseReview, Finding
 
 ReviewFn = Callable[[list[BaseMessage]], ClauseReview]
@@ -71,6 +73,7 @@ class ClauseState(TypedDict, total=False):
     max_clause_attempts: int
     findings: list[Finding]
     dropped: list[Finding]
+    judged_out: list[JudgedOut]
     summary: str | None
     log: Annotated[list[str], operator.add]
 
@@ -101,8 +104,21 @@ def build_messages(state: ClauseState) -> list[BaseMessage]:
     return msgs
 
 
-def build_clause_graph(review_fn: ReviewFn | None = None):
+def build_clause_graph(
+    review_fn: ReviewFn | None = None,
+    judge_fn: JudgeFn | None | Literal["auto"] = "auto",
+):
+    """judge_fn="auto": the judge runs when the real reviewer is used (review_fn=None) and
+    LLM_JUDGE is on. Tests and evals that pass their own review_fn get no judge unless they
+    pass a judge_fn too, so they never make surprise AI calls."""
     fn = review_fn
+    if judge_fn == "auto":
+        from offerlens.config import get_settings
+
+        judge_on = review_fn is None and get_settings().llm_judge
+        judge_fn = None  # the real judge model is created on first use (needs an API key)
+    else:
+        judge_on = judge_fn is not None
     index_cache: dict[int, CitationIndex] = {}
 
     def analyze(state: ClauseState) -> ClauseState:
@@ -161,12 +177,23 @@ def build_clause_graph(review_fn: ReviewFn | None = None):
             "log": log,
         }
 
+    def judge(state: ClauseState) -> ClauseState:
+        nonlocal judge_fn
+        if not judge_on:
+            return {"judged_out": [], "log": ["Judge off"]}
+        if judge_fn is None:
+            judge_fn = default_judge_fn()
+        res = judge_findings(state.get("findings", []), state["document"], judge_fn)
+        return {"findings": res.kept, "judged_out": res.judged_out, "log": res.log}
+
     g = StateGraph(ClauseState)
     g.add_node("analyze", analyze)
     g.add_node("check", check)
     g.add_node("finalize", finalize)
+    g.add_node("judge", judge)
     g.add_edge(START, "analyze")
     g.add_edge("analyze", "check")
     g.add_conditional_edges("check", route, {"retry": "analyze", "finalize": "finalize"})
-    g.add_edge("finalize", END)
+    g.add_edge("finalize", "judge")
+    g.add_edge("judge", END)
     return g.compile()

@@ -196,3 +196,17 @@ class ComparisonNarrative(BaseModel):
         default_factory=list,
         description="Up to 3 things the comparison can't see (unknowns, unverified salary...)",
     )
+
+
+class JudgeVerdict(BaseModel):
+    id: int = Field(description="The id of the claim being judged")
+    verdict: Literal["yes", "partly", "no"] = Field(
+        description="yes: the letter text fully supports the claim. partly: the gist is right "
+        "but a detail (number, duration, condition, severity) is wrong or overstated. no: the "
+        "text says something different or the opposite, or doesn't say it."
+    )
+    reason: str = Field(description="One short sentence, citing what the text actually says")
+
+
+class JudgeReport(BaseModel):
+    verdicts: list[JudgeVerdict]

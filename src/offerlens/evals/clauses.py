@@ -78,7 +78,7 @@ def evaluate(
     out_dir = Path("data/evals")
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"clauses_{datetime.now():%Y%m%d_%H%M%S}.json"
-    path.write_text(json.dumps(summary, indent=2))
+    path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     summary["saved_to"] = str(path)
     return summary
 

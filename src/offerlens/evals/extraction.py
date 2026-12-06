@@ -84,7 +84,7 @@ def evaluate(
     out = Path("data/evals")
     out.mkdir(parents=True, exist_ok=True)
     fname = f"extraction_{datetime.now():%Y%m%d_%H%M%S}.json"
-    (out / fname).write_text(json.dumps(summary, indent=2, default=str))
+    (out / fname).write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")
     summary["saved_to"] = str(out / fname)
     return summary
 
