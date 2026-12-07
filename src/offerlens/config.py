@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     llm_daily_request_limit: int | None = None
     llm_daily_token_limit: int | None = None
     usage_log_path: str = "data/usage.jsonl"
+    # Saved offer analyses and payslip results (SQLite, git-ignored, stays on this machine)
+    store_path: str = "data/offerlens.db"
 
 
 @lru_cache

@@ -23,6 +23,7 @@ from offerlens.config import get_settings
 from offerlens.ingest import IngestError, from_text, load_document, load_path
 from offerlens.payslip import check_against_offer, estimate_from_payslip
 from offerlens.samples import SAMPLE_FILES, SAMPLE_OFFERS, SAMPLE_PAYSLIPS
+from offerlens.store import Store
 from offerlens.tools import CTCBreakdown, InHandResult, PersonalInputs, compute_in_hand
 from offerlens.tracing import setup_tracing
 from offerlens.usage import summary
@@ -31,8 +32,13 @@ st.set_page_config(page_title="OfferLens", page_icon="📄", layout="wide",
                    initial_sidebar_state="collapsed")
 settings = get_settings()
 tracing_status = setup_tracing()  # no-op unless OBSERVABILITY=phoenix
+store = Store(settings.store_path)  # saved results survive restarts (data/offerlens.db)
 if "analyses" not in st.session_state:
-    st.session_state.analyses = {}  # offer name -> OfferAnalysis
+    # First run of this browser session: start from what was saved before
+    st.session_state.analyses = store.load_all("offer", OfferAnalysis)  # name -> OfferAnalysis
+    saved_slips = store.load_all("payslip", PayslipResult)
+    if saved_slips:  # show the most recently read payslip again
+        st.session_state.payslip_result = list(saved_slips.values())[-1].model_dump()
 else:
     # Results saved before a code reload are instances of the OLD classes (missing new
     # fields). Round-trip them through the current schema; drop any that no longer fit.
@@ -313,6 +319,26 @@ with tab_an:
     st.markdown("**1.** Choose a sample letter, upload your PDF, or paste the text  →  "
                 "**2.** click **Analyze**  →  **3.** read the salary, clause review and "
                 "questions for HR below.")
+    saved_when = store.saved_at("offer")
+    if st.session_state.analyses:
+        with st.expander(f"💾 Saved offers ({len(st.session_state.analyses)}) — open one "
+                         "without re-analysing"):
+            st.caption("Saved on this computer only (data/offerlens.db). The letters "
+                       "themselves aren't stored, just the results.")
+            for i, name in enumerate(list(st.session_state.analyses)):
+                c_name, c_open, c_del = st.columns([6, 1, 1], vertical_alignment="center")
+                c_name.markdown(f"**{name}**  \n"
+                                f"<small>saved {saved_when.get(name, 'this session')}</small>",
+                                unsafe_allow_html=True)
+                if c_open.button("Open", key=f"open_{i}"):
+                    st.session_state.last_analysis = name
+                    st.rerun()
+                if c_del.button("Delete", key=f"del_{i}"):
+                    store.delete("offer", name)
+                    st.session_state.analyses.pop(name, None)
+                    if st.session_state.get("last_analysis") == name:
+                        st.session_state.last_analysis = None
+                    st.rerun()
     st.caption(
         f"An agent reads the letter with **{settings.llm_provider} / {settings.llm_model}**, "
         "and plain code checks that the numbers add up. If they don't, the agent retries "
@@ -367,6 +393,7 @@ with tab_an:
                     company = res.extraction.terms.company_name if res else None
                     name = company or Path(doc.source).stem
                     st.session_state.analyses[name] = analysis
+                    store.save("offer", name, analysis)
                     st.session_state.last_analysis = name
 
     last = st.session_state.get("last_analysis")
@@ -507,6 +534,7 @@ with tab_cmp:
                         failed.append(f"{n}: the salary couldn't be read")
                         continue
                     st.session_state.analyses[n] = a  # keyed by the name you selected
+                    store.save("offer", n, a)
                 status.update(label="Analysis finished" if not failed else "Analysis stopped",
                               state="error" if failed else "complete")
             if failed:
@@ -602,6 +630,11 @@ with tab_pay:
                     st.session_state.payslip_result = pres.model_dump()
                     st.session_state.payslip_offer_hint = (
                         SAMPLE_PAYSLIPS[psample]["offer"] if psample else None)
+                    slip = pres.payslip
+                    label = (f"{slip.company_name or 'Payslip'} "
+                             f"{slip.pay_month or '?'}/{slip.pay_year or '?'}"
+                             if slip else pdoc.source)
+                    store.save("payslip", label, pres)
 
     saved = st.session_state.get("payslip_result")
     if saved:

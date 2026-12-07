@@ -1,0 +1,38 @@
+# Runs on every push and pull request: lint + the full test suite.
+# The tests use fake models, so no API key (and no secret) is needed here.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+          # app-side tracing packages, for tests/test_tracing.py (the Phoenix server isn't needed)
+          pip install opentelemetry-sdk opentelemetry-exporter-otlp-proto-http openinference-instrumentation-langchain
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Test
+        run: pytest -q -p no:warnings

@@ -1,5 +1,7 @@
 # OfferLens
 
+[![CI](https://github.com/avinashsharma080/offerlens/actions/workflows/ci.yml/badge.svg)](https://github.com/avinashsharma080/offerlens/actions/workflows/ci.yml)
+
 Agentic salary & offer-letter analyzer built with **LangGraph**.
 
 - **Offer letter analyzer**: extracts CTC, flags risky clauses (clawbacks, bonds, non-competes, notice period) with citations to the exact line.
@@ -170,6 +172,12 @@ lines and answers yes / partly / no:
   gpt-oss-120b and gpt-oss-20b (7/7 wrong claims caught, 0/9 false alarms). Default judge:
   `JUDGE_MODEL=openai/gpt-oss-20b` (cheaper, own quota, a different model checking the main
   one). About +20% tokens per analysis; `LLM_JUDGE=false` turns it off.
+
+## Saved results
+Analysed offers and payslip results are saved to `data/offerlens.db` (SQLite, part of Python,
+git-ignored) and come back after a restart: open them from **💾 Saved offers** on the Analyze
+tab without paying for another analysis, or delete them there. Only results are stored, not
+the letters or payslips themselves.
 
 ## Tracing (optional)
 See every graph step, AI call (prompt, answer, tokens, timing) and tool call in a local UI.
