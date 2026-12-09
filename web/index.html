@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="Read an Indian offer letter or payslip the way a careful friend would: real monthly pay, risky clauses with line numbers, offers compared by what matters to you." />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <title>OfferLens</title>
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      // Set the theme before first paint so a dark-mode visit doesn't flash white.
+      (function () {
+        var m = localStorage.getItem("offerlens.theme");
+        var dark = m === "dark" || (m !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

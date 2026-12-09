@@ -38,7 +38,7 @@ def test_on_and_server_running_registers_once(monkeypatch):
                         lambda endpoint, project: calls.append((endpoint, project)) or object())
     monkeypatch.setattr(oi.LangChainInstrumentor, "instrument", lambda self, **kw: None)
     first = tracing.setup_tracing()
-    second = tracing.setup_tracing()  # e.g. a Streamlit rerun
+    second = tracing.setup_tracing()  # e.g. a second server start in the same process
     assert first == second and first.startswith("Tracing to Phoenix")
     assert calls == [("http://localhost:6006/v1/traces", "offerlens")]
 

@@ -15,8 +15,12 @@ def settings(**kw) -> Settings:
 
 
 @pytest.fixture(autouse=True)
-def reset_warnings():
+def reset_warnings(monkeypatch):
     providers._warned.clear()
+    # Other tests may have loaded .env into os.environ (get_settings does): ignore it here
+    import os
+    for key in [k for k in os.environ if k.startswith(("LLM_", "JUDGE_"))]:
+        monkeypatch.delenv(key)
 
 
 @pytest.mark.parametrize(

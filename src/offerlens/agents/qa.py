@@ -8,10 +8,15 @@ it can answer. Our code only provides the tools, a step limit and a final check.
                |                                                         |
                +--too many steps--> stop --> END       figures not from a tool:
                                                        feedback --> agent (once)
+                                                                 |
+                                                 judge: does each sentence say what the
+                                                 tools said? no/partly -> agent (once),
+                                                 still wrong -> shown as checker notes
 
 The tools are plain, tested Python (calculator, scoring), so every number the user sees
 comes from code. The check enforces that: every rupee figure in the answer must appear in a
-tool result or in the user's own words.
+tool result or in the user's own words. Code can't check meaning ("better on every
+dimension"), so an LLM judge (judge.py) then reads each sentence next to the tool results.
 
 Memory: a checkpointer stores the conversation per thread_id, so follow-up questions
 ("and what about the other one?") work without resending the history.
@@ -32,7 +37,10 @@ from langgraph.prebuilt import ToolNode
 
 from offerlens.agents.comparison import difference_sentences, money_values
 from offerlens.agents.offer import OfferAnalysis
+from offerlens.agents.payslip import PayslipResult
 from offerlens.compare import DIMENSIONS, build_facts, score_offers, summarize
+from offerlens.judge import JudgeFn, judge_statements, resolve_judge, split_statements
+from offerlens.payslip import check_against_offer, estimate_from_payslip
 from offerlens.tools.salary import PersonalInputs, compute_in_hand
 from offerlens.tools.tax import compute_tax
 
@@ -58,6 +66,10 @@ Rules:
 - When saying which offer is better on what, repeat the tool's "summary" text. Don't
   generalise beyond it (e.g. never say "better on every dimension" unless the summary does).
 - If the user names an offer loosely ("the Quill one"), call list_offers to get exact names.
+- Questions about their payslip, salary slip, tax deducted (TDS) or "is my tax on track":
+  call payslip_check. After appraisals, or if no offer matches the employer, use
+  compare_with="current salary" (and their current CTC if they gave it). Otherwise leave
+  compare_with at its default. Only report checks the tool actually returned.
 - If no offers are loaded, or a tool can't answer, say so plainly. Don't guess.
 - General questions (what is gratuity, old vs new regime...) can be answered without tools,
   but keep figures out unless a tool gave them.
@@ -71,6 +83,8 @@ class QAState(TypedDict, total=False):
     rounds: int          # tool rounds in the current turn
     retried: bool        # grounding feedback already given this turn
     unverified: list[str]  # figures still not traceable to a tool after the retry
+    judge_retried: bool  # judge feedback already given this turn
+    checker_notes: list[str]  # statements the judge still disputes after the retry
     log: Annotated[list[str], operator.add]
 
 
@@ -87,8 +101,11 @@ def _r(x: float | None) -> int | None:
     return None if x is None else round(x)
 
 
-def make_tools(offers: dict[str, OfferAnalysis], personal: PersonalInputs) -> list[BaseTool]:
-    """Tools over the user's analysed offers. Closures, so each session gets its own data."""
+def make_tools(offers: dict[str, OfferAnalysis], personal: PersonalInputs,
+               payslips: dict[str, PayslipResult] | None = None) -> list[BaseTool]:
+    """Tools over the user's analysed offers and read payslips. Closures, so each session
+    gets its own data."""
+    payslips = {n: p for n, p in (payslips or {}).items() if p.payslip is not None}
 
     def find(name: str) -> tuple[str, OfferAnalysis]:
         if name in offers:
@@ -109,7 +126,8 @@ def make_tools(offers: dict[str, OfferAnalysis], personal: PersonalInputs) -> li
         """List the analysed offers with their key numbers, red-flag counts, and ready-made
         money comparison sentences between them."""
         if not offers:
-            return "No offers have been analysed yet. Ask the user to analyse letters first."
+            return ("No offers have been analysed yet. Ask the user to analyse letters first."
+                    + (f" Saved payslips: {list(payslips)}." if payslips else ""))
         rows, facts = [], []
         for name, a in offers.items():
             if a.ctc is None:
@@ -125,7 +143,9 @@ def make_tools(offers: dict[str, OfferAnalysis], personal: PersonalInputs) -> li
                 "first_year_take_home": _r(f.first_year_take_home),
                 "red_flags": len(f.red_flags), "cautions": len(f.cautions),
             })
-        out = {"offers": rows}
+        out: dict[str, Any] = {"offers": rows}
+        if payslips:
+            out["saved_payslips"] = list(payslips)
         if len(facts) > 1:
             out["money_comparisons"] = difference_sentences(facts)
         return json.dumps(out, ensure_ascii=False)
@@ -253,7 +273,76 @@ def make_tools(offers: dict[str, OfferAnalysis], personal: PersonalInputs) -> li
                            "effective_rate_percent": round(100 * t.effective_rate, 1)}
         return json.dumps(out)
 
-    return [list_offers, offer_details, what_if_pay, what_if_compare, income_tax]
+    @tool
+    def payslip_check(payslip: str = "", compare_with: str = "auto",
+                      current_ctc: float | None = None) -> str:
+        """Check one of the user's saved payslips: its figures, whether each line matches the
+        expected salary, whether income tax (TDS) is on track for the whole year, and
+        questions for HR / payroll.
+        payslip: name of a saved payslip (empty = the most recent one).
+        compare_with: "auto" (default: the analysed offer from the payslip's employer if there
+        is one, otherwise the current salary), an offer name, or "current salary" to rebuild
+        today's salary from the payslip itself (use after appraisals: the offer is outdated).
+        current_ctc: the user's current annual CTC, if they said it (lets the bonus target
+        count towards the year's tax)."""
+        if not payslips:
+            return "No payslips have been read yet. Ask the user to use the Check payslip tab."
+        if payslip:
+            low = payslip.lower().strip()
+            hits = [n for n in payslips if low in n.lower()] or (
+                [payslip] if payslip in payslips else [])
+            if len(hits) != 1:
+                raise ValueError(f"No single payslip matches '{payslip}'. Saved: {list(payslips)}")
+            name = hits[0]
+        else:
+            name = list(payslips)[-1]
+        res = payslips[name]
+        p = res.payslip
+        out: dict[str, Any] = {
+            "payslip": name,
+            "verified": res.report.ok,  # the slip's own numbers add up
+            "figures": {k: _r(v) if isinstance(v, float) else v
+                        for k, v in p.model_dump(exclude_none=True).items()},
+        }
+        mode = compare_with.strip().lower()
+        if mode in ("", "auto"):
+            company = (p.company_name or "").lower()
+            same = [n for n, a in with_salary().items()
+                    if company and n.split()[0].lower() in company]
+            compare_with = same[0] if len(same) == 1 else "current salary"
+            mode = compare_with.lower()
+        if mode in ("current salary", "current", "me"):
+            out["compared_with"] = "current salary (rebuilt from this payslip)"
+            est = estimate_from_payslip(p, current_ctc)
+            out["rebuilt_salary_per_year"] = {
+                "fixed_pay": _r(est.fixed_annual), "employer_pf": _r(est.employer_pf),
+                "gratuity": _r(est.gratuity),
+                "estimated_ctc_without_bonus": _r(est.estimated_without_bonus),
+                "stated_ctc": _r(est.stated_ctc), "likely_bonus_target": _r(est.remainder),
+            }
+            out["assumptions"] = est.assumptions
+            check = check_against_offer(p, est.ctc, personal)
+            skip = {"Basic", "HRA", "Special allowance"}  # rebuilt from this slip: always equal
+            out["not_checked"] = (
+                "Basic, HRA and special allowance can't be checked in this mode: the expected "
+                "salary is rebuilt from this payslip. Compare with the offer to check them.")
+        else:
+            offer_name, a = find(compare_with)
+            if a.ctc is None:
+                return f"'{offer_name}' has no verified salary data to compare with."
+            out["compared_with"] = f"offer: {offer_name}"
+            check = check_against_offer(p, a.ctc.ctc, personal)
+            skip = set()
+        out["lines"] = [
+            {"item": ln.item, "expected": _r(ln.expected), "on_payslip": _r(ln.actual),
+             "status": ln.status, "note": ln.note}
+            for ln in check.lines if ln.item not in skip
+        ]
+        out["problems"] = len([ln for ln in check.problems if ln.item not in skip])
+        out["questions_for_hr"] = check.hr_questions
+        return json.dumps(out, ensure_ascii=False)
+
+    return [list_offers, offer_details, what_if_pay, what_if_compare, income_tax, payslip_check]
 
 
 # ---------------------------------------------------------------- grounding check
@@ -293,8 +382,12 @@ def turn_messages(messages: list[BaseMessage]) -> list[BaseMessage]:
 
 # ---------------------------------------------------------------- graph
 
-def build_qa_graph(tools: list[BaseTool], model_fn: ModelFn | None = None, checkpointer=None):
+def build_qa_graph(tools: list[BaseTool], model_fn: ModelFn | None = None, checkpointer=None,
+                   judge_fn: JudgeFn | None | Literal["auto"] = "auto"):
+    """judge_fn="auto": the answer judge runs only with the real model (tests pass a fake
+    model and either no judge or a fake one)."""
     fn = model_fn
+    judge = resolve_judge(judge_fn, real_model=model_fn is None)
 
     def agent(state: QAState) -> QAState:
         nonlocal fn
@@ -349,6 +442,37 @@ def build_qa_graph(tools: list[BaseTool], model_fn: ModelFn | None = None, check
 
     def route_check(state: QAState) -> str:
         last = state["messages"][-1]
+        return "agent" if isinstance(last, HumanMessage) and last.name == CHECKER else "judge"
+
+    def judge_step(state: QAState) -> QAState:
+        turn = turn_messages(state["messages"])
+        tool_results = [m.content for m in turn
+                        if isinstance(m, ToolMessage) and isinstance(m.content, str)]
+        if judge is None or not tool_results:  # off, or a general answer with no tool facts
+            return {"checker_notes": []}
+        answer = turn[-1].content if isinstance(turn[-1].content, str) else str(turn[-1].content)
+        evidence = f"USER ASKED: {turn[0].content}\n\nTOOL RESULTS:\n" + "\n".join(tool_results)
+        checks = judge_statements(split_statements(answer), evidence, judge)
+        if checks is None:
+            return {"checker_notes": [], "log": ["Judge unavailable; answer kept as is"]}
+        bad = [c for c in checks if c.verdict in ("no", "partly")]
+        if not bad:
+            return {"checker_notes": [], "log": [f"Judge: {len(checks)} statement(s) supported"]}
+        notes = [f'"{c.text}" - {c.reason}' for c in bad]
+        if state.get("judge_retried"):
+            return {"checker_notes": notes, "log": [f"Judge still disputes {len(bad)} statement(s)"]}
+        return {
+            "judge_retried": True,
+            "messages": [HumanMessage(
+                "Automatic check: a reviewer compared your answer with the tool results and "
+                "found statements that aren't supported or go too far:\n- " + "\n- ".join(notes)
+                + "\nRewrite the answer so every statement matches the tool results exactly. "
+                "Don't generalise.", name=CHECKER)],
+            "log": [f"Judge disputes {len(bad)} statement(s) - asking the agent to fix them"],
+        }
+
+    def route_judge(state: QAState) -> str:
+        last = state["messages"][-1]
         return "agent" if isinstance(last, HumanMessage) and last.name == CHECKER else "done"
 
     g = StateGraph(QAState)
@@ -356,12 +480,14 @@ def build_qa_graph(tools: list[BaseTool], model_fn: ModelFn | None = None, check
     g.add_node("tools", tools_step)
     g.add_node("stop", stop)
     g.add_node("check", check)
+    g.add_node("judge", judge_step)
     g.add_edge(START, "agent")
     g.add_conditional_edges("agent", route_agent, {"tools": "tools", "stop": "stop",
                                                    "check": "check"})
     g.add_edge("tools", "agent")
     g.add_edge("stop", END)
-    g.add_conditional_edges("check", route_check, {"agent": "agent", "done": END})
+    g.add_conditional_edges("check", route_check, {"agent": "agent", "judge": "judge"})
+    g.add_conditional_edges("judge", route_judge, {"agent": "agent", "done": END})
     return g.compile(checkpointer=checkpointer or InMemorySaver())
 
 
@@ -369,15 +495,18 @@ class QAAnswer(TypedDict):
     answer: str
     tools_used: list[str]   # e.g. ["what_if_pay(offer='QuillPay', ...)"]
     unverified: list[str]   # figures the check couldn't trace to a tool
+    checker_notes: list[str]  # statements the judge still disputes
     log: list[str]
 
 
 def ask(graph, question: str, thread_id: str) -> QAAnswer:
     """One user turn. The checkpointer remembers earlier turns of this thread."""
+    config = {"configurable": {"thread_id": thread_id}, "recursion_limit": 40}
+    earlier = len(graph.get_state(config).values.get("log", []))  # log is kept across turns
     out = graph.invoke(
         {"messages": [HumanMessage(question)], "rounds": 0, "retried": False,
-         "unverified": [], "log": []},
-        {"configurable": {"thread_id": thread_id}, "recursion_limit": 40},
+         "unverified": [], "judge_retried": False, "checker_notes": [], "log": []},
+        config,
     )
     turn = turn_messages(out["messages"])
     tools_used = []
@@ -388,4 +517,5 @@ def ask(graph, question: str, thread_id: str) -> QAAnswer:
     final = turn[-1].content
     return {"answer": final if isinstance(final, str) else str(final),
             "tools_used": tools_used, "unverified": out.get("unverified", []),
-            "log": out.get("log", [])}
+            "checker_notes": out.get("checker_notes", []),
+            "log": out.get("log", [])[earlier:]}

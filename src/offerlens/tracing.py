@@ -28,7 +28,7 @@ _provider = None  # our OpenTelemetry TracerProvider, once tracing is on
 
 
 def setup_tracing() -> str:
-    """Turn tracing on if configured. Safe to call many times (e.g. on every Streamlit rerun).
+    """Turn tracing on if configured. Safe to call many times (e.g. once per server start).
     Returns a short status for the UI/console. Never raises: tracing must not break the app."""
     global _status
     if _status is not None:

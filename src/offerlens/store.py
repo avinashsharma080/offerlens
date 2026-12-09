@@ -42,7 +42,7 @@ class Store:
             db.execute(SCHEMA)
 
     def _connect(self) -> sqlite3.Connection:
-        # A short-lived connection per call: Streamlit reruns scripts on different threads.
+        # A short-lived connection per call: the web API serves requests on different threads.
         return sqlite3.connect(self.path)
 
     def save(self, kind: str, name: str, item: BaseModel) -> None:

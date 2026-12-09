@@ -7,7 +7,10 @@ Agentic salary & offer-letter analyzer built with **LangGraph**.
 - **Offer letter analyzer**: extracts CTC, flags risky clauses (clawbacks, bonds, non-competes, notice period) with citations to the exact line.
 - **Multi-offer comparison**: normalizes offers to real in-hand money, weighs them by *your* priorities, and suggests what to negotiate.
 - **CTC decoder & tax**: CTC → monthly in-hand, old vs new regime.
-- **Payslip parser** (planned) and **expense tracker** (v2).
+- **Payslip check**: reads a payslip (locked PDFs too) and checks every line, and the tax
+  deducted, against your offer or your current salary.
+- **Ask**: a tool-using chat agent over your offers and payslips; every figure comes from code.
+- **Web app**: React + TypeScript front end on a FastAPI back end.
 
 > Results are estimates for understanding an offer, not tax-filing advice.
 
@@ -21,13 +24,13 @@ Agentic salary & offer-letter analyzer built with **LangGraph**.
 |---|---|---|
 | Agents | LangGraph, LangChain, Pydantic v2 | LangGraph checkpointer (SQLite → Postgres) |
 | LLM | Groq `openai/gpt-oss-120b` (free tier, default), Ollama `qwen3:4b-instruct` (local/private) | Gemini / OpenAI / Claude via your own key |
-| Document parsing | — | pypdf, pikepdf (locked payslips), docling for messy PDFs |
-| Backend | — | FastAPI (async, streaming via SSE) |
-| Frontend | — | Streamlit (prototype) → Angular or React |
-| Database | — | SQLite → Postgres |
-| Observability | local usage log (`python -m offerlens.usage`) | Langfuse (self-hosted) |
-| Testing / evals | pytest, ruff | DeepEval / custom eval set |
-| DevOps | venv, Git | GitHub Actions CI, Docker + Compose, deploy to HF Spaces / AWS free tier |
+| Document parsing | pypdf, pikepdf (locked payslips) | docling for messy/scanned PDFs |
+| Backend | FastAPI, background jobs + polling | streaming via SSE |
+| Frontend | React 19, TypeScript, Vite, React Router | |
+| Database | SQLite (saved results) | Postgres |
+| Observability | usage log (`python -m offerlens.usage`), Phoenix tracing (OpenTelemetry) | Langfuse (self-hosted) |
+| Testing / evals | pytest, ruff, custom eval sets, LLM-as-judge | DeepEval |
+| DevOps | venv, Git, GitHub Actions CI (Python + web build) | Docker + Compose, deploy |
 
 ## Free-tier safety
 - `python -m offerlens.check` verifies your key and lists the models your key can use.
@@ -42,16 +45,35 @@ python -m venv .venv
 #   cmd:       .venv\Scripts\activate.bat
 #   Git Bash:  source .venv/Scripts/activate
 #   macOS/Linux: source .venv/bin/activate
-pip install -e ".[ollama,groq,ui,dev]"   # add gemini / openai / anthropic as needed
+pip install -e ".[ollama,groq,api,dev]"   # add gemini / openai / anthropic as needed
 copy .env.example .env            # then paste your API key into .env
 pytest
-streamlit run app/streamlit_app.py   # opens http://localhost:8501
+
+cd web && npm ci && npm run build && cd ..   # build the web app once (Node 20+)
+offerlens-web                     # API + web app at http://localhost:8000
 ```
+While working on the front end, run `offerlens-web` and, in a second terminal,
+`cd web && npm run dev` (http://localhost:5173, reloads on save; `/api` is proxied to :8000).
+
+## Web app
+FastAPI (`src/offerlens/api/`) serves a JSON API and the built React app (`web/`).
+- AI work (analysing a letter, reading a payslip) runs as a **background job**: the request
+  returns a job id at once, and the page polls `GET /api/jobs/{id}` to show each step as it
+  finishes. A plain thread pool is enough for one user; a queue (Celery/RQ) is the next step.
+- The comparison's human-in-the-loop pause maps onto two requests: `POST /api/compare/start`
+  runs until LangGraph's `interrupt()` and returns the question; `POST /api/compare/finish`
+  resumes the same checkpointed thread with your priorities.
+- Your tax situation (regime, rent, 80C, bonus payout...) stays in the browser and is sent
+  with each calculation; only analysis results are saved on the server.
+- Design notes for the UI are in `web/DESIGN.md`. API tests use FastAPI's `TestClient` with
+  fake services, so CI needs no key.
+
 
 ## Project layout
 ```
-app/streamlit_app.py UI (Analyze offer, calculator, comparison, chat)
+web/                 React + TypeScript front end (Vite)
 src/offerlens/
+  api/               FastAPI app + background job runner
   config.py          settings from .env
   llm.py             provider switch (get_llm) + rate limit + usage tracking
   check.py           python -m offerlens.check: verify key, list models
@@ -109,7 +131,7 @@ START ----+                                          +--> merge --> END
 
 ## Comparison graph (Phase 3)
 ```
-START -> interview (pause) -> score -> narrate -> check --ok--> END
+START -> interview (pause) -> score -> narrate -> check --ok--> judge --> END
           interrupt()         code      LLM       code  \--retry--/
 ```
 - `interview` calls LangGraph's `interrupt()`: the run stops, its state is saved by a
@@ -120,6 +142,9 @@ START -> interview (pause) -> score -> narrate -> check --ok--> END
   LLM only writes pros/cons/negotiation tips. It gets ready-made comparison sentences, and
   code checks every rupee figure exists in the facts AND points the right way (a real
   figure called 'higher' when it's lower is caught); otherwise retry, then a warning.
+- Judge (AI): each pro/con is read against the facts; an unsupported point is set aside in
+  "check these yourself" with the reason, a half-supported one gets a note. Live example:
+  it removed "fewer risky clauses" when both offers had three red flags.
 - Structured calls go through `llm.structured()`, which rescues valid answers a provider
   rejected for small slips (misnamed tool, dangling comma, broken wrapper, trailing junk)
   instead of paying for a retry. `LLM_MAX_RETRIES` lets clients wait out free-tier rate
@@ -127,14 +152,17 @@ START -> interview (pause) -> score -> narrate -> check --ok--> END
 
 ## Q&A agent (Phase 4) - the first true agent
 ```
-START -> agent --tool calls--> tools --> agent ... --answer--> check --ok--> END
+START -> agent --tool calls--> tools --> agent ... --answer--> check --ok--> judge --> END
            \--too many steps--> stop          figures not from a tool --> agent (once)
 ```
 - The LLM decides which tools to call: `list_offers`, `offer_details`, `what_if_pay`,
-  `what_if_compare`, `income_tax`. Tools are plain, tested code, so every number comes
+  `what_if_compare`, `income_tax`, `payslip_check`. Tools are plain, tested code, so every number comes
   from code; tool errors are sent back to the agent so it can correct itself.
 - Grounding check (code): every rupee figure in the answer must appear in a tool result or
   the user's own words; otherwise one retry with feedback, then a visible warning.
+- Judge (AI, a second model): reads each statement of the answer against the tool results.
+  An unsupported one sends the agent back once with the reason; if it persists, the answer is
+  shown with the checker's note. Fails open, like the clause judge.
 - Conversation memory per chat via a checkpointer; step limit stops runaway loops.
 
 ## Payslip check
@@ -175,8 +203,8 @@ lines and answers yes / partly / no:
 
 ## Saved results
 Analysed offers and payslip results are saved to `data/offerlens.db` (SQLite, part of Python,
-git-ignored) and come back after a restart: open them from **💾 Saved offers** on the Analyze
-tab without paying for another analysis, or delete them there. Only results are stored, not
+git-ignored) and come back after a restart: they're listed on the Offers and Payslip pages,
+so you don't pay for another analysis, and can be deleted there. Only results are stored, not
 the letters or payslips themselves.
 
 ## Tracing (optional)
@@ -186,7 +214,7 @@ pip install -e ".[trace]"     # once
 phoenix serve                 # second terminal -> http://localhost:6006
 ```
 Then set `OBSERVABILITY=phoenix` in `.env` and restart the app. Off by default; if Phoenix
-isn't running, the app works normally and says so in the sidebar.
+isn't running, the app works normally and says so when the server starts.
 - `tracing.py` uses plain **OpenTelemetry** (an open standard) plus OpenInference's
   LangChain instrumentor, so agent code is unchanged and another backend (e.g. Langfuse) can
   receive the same traces by changing the endpoint.
@@ -200,5 +228,6 @@ isn't running, the app works normally and says so in the sidebar.
 - [x] Multi-offer comparison + priority interview (human-in-the-loop)
 - [x] Q&A agent with tools (what-ifs, comparisons, tax)
 - [x] Payslip parser + check against the offer
-- [x] Streamlit UI, evals, tracing (Phoenix, OpenTelemetry)
+- [x] Evals, tracing (Phoenix, OpenTelemetry), LLM-as-judge on clauses, chat and comparison
+- [x] FastAPI + React web app (replaced the Streamlit prototype)
 - [ ] v2: expense tracker from Gmail transactions

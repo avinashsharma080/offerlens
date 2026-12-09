@@ -224,3 +224,29 @@ def test_summary_is_written_by_code_and_follows_priorities():
     assert f"{NIMBUS} is better on: Freedom to leave." in s
     assert f"{QUILL} is better on: Guaranteed monthly pay." in s
     assert "Remote" not in s  # weight 0 -> not mentioned
+
+
+class FakeParseFailed(Exception):
+    """Groq 400 seen live: the model wrote its plan as text instead of the JSON answer."""
+
+    status_code = 400
+
+    def __init__(self):
+        super().__init__("Error code: 400 - {'error': {'message': \"Parsing failed. The model "
+                         "generated output that could not be parsed.\", 'code': "
+                         "'output_parse_failed'}}")
+
+
+def test_output_parse_failed_on_retry_keeps_the_first_answer_with_a_warning():
+    # Live bug: a retry that hit output_parse_failed crashed the whole comparison
+    class Flaky(Scripted):
+        def __call__(self, messages):
+            self.calls.append(messages)
+            if len(self.calls) == 2:
+                raise FakeParseFailed()
+            return narrative("₹9,99,999")  # invented figure -> retry
+
+    graph = build_comparison_graph(Flaky(), judge_fn=None)
+    start_comparison(graph, facts_pair(), "pf")
+    res = finish_comparison(graph, "pf", {})
+    assert res.narrative is not None and res.number_issues  # shown, with a warning

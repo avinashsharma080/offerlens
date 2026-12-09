@@ -89,8 +89,11 @@ def is_format_error(e: Exception) -> bool:
     """Malformed model output (retryable) vs. real failures like auth/network (not retryable)."""
     if isinstance(e, (ValidationError, OutputParserException)):
         return True
-    # Provider rejected a malformed tool call, e.g. Groq 400 "tool_use_failed"
-    return getattr(e, "status_code", None) == 400 and "tool" in str(e).lower()
+    # Provider rejected malformed output: Groq 400 "tool_use_failed" (bad tool call) or
+    # "output_parse_failed" (the model wrote its reasoning instead of the JSON answer)
+    msg = str(e).lower()
+    return getattr(e, "status_code", None) == 400 and (
+        "tool" in msg or "output_parse_failed" in msg or "parsing failed" in msg)
 
 
 def build_messages(state: ExtractionState) -> list[BaseMessage]:

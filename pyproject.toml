@@ -23,7 +23,8 @@ openai = ["langchain-openai"]
 anthropic = ["langchain-anthropic"]
 ollama = ["langchain-ollama"]
 huggingface = ["langchain-huggingface"]
-ui = ["streamlit>=1.40"]
+# Web app: FastAPI backend (+ the built React frontend in web/dist)
+api = ["fastapi>=0.115", "uvicorn[standard]>=0.30", "python-multipart>=0.0.9"]
 # Local tracing UI at http://localhost:6006 (see src/offerlens/tracing.py)
 trace = [
     "opentelemetry-sdk",                       # app side: collect spans
@@ -31,7 +32,10 @@ trace = [
     "openinference-instrumentation-langchain", # app side: hook into LangChain/LangGraph
     "arize-phoenix",                           # the server + UI (`phoenix serve`)
 ]
-dev = ["pytest>=8", "ruff"]
+dev = ["pytest>=8", "ruff", "httpx>=0.27"]
+
+[project.scripts]
+offerlens-web = "offerlens.api.app:main"
 
 [build-system]
 requires = ["setuptools>=68"]

@@ -22,3 +22,7 @@ private/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Web app (React): dependencies and build output
+web/node_modules/
+web/dist/

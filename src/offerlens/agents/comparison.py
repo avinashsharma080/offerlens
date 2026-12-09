@@ -1,7 +1,7 @@
 """Phase 3 agent: compare offers by the user's priorities (human-in-the-loop).
 
-    START -> interview ⏸ -> score -> narrate -> check --numbers ok--> END
-              (pause)      (code)    (LLM)      |  ^
+    START -> interview ⏸ -> score -> narrate -> check --numbers ok--> judge --> END
+              (pause)      (code)    (LLM)      |  ^                  (LLM)
                                                 +--+ retry with feedback (max 2)
 
 - `interview` calls `interrupt(...)`: the graph STOPS, its state is saved by the checkpointer,
@@ -9,13 +9,15 @@
   from that exact point - even in a later request, as long as the thread_id is the same.
 - `score` is pure code (compare.py). The LLM only explains the result.
 - `check` is pure code: every rupee figure in the explanation must exist in the facts.
+- `judge` reads each pro / con / negotiation point next to the facts (judge.py): a point that
+  isn't supported is removed and listed for the user to check; an overstated one gets a note.
 """
 
 import operator
 import re
 from collections.abc import Callable
 from itertools import combinations
-from typing import Annotated, TypedDict
+from typing import Annotated, Literal, TypedDict
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langgraph.checkpoint.memory import InMemorySaver
@@ -33,6 +35,7 @@ from offerlens.compare import (
     clean_weights,
     score_offers,
 )
+from offerlens.judge import JudgeFn, judge_statements, resolve_judge
 from offerlens.schemas import ComparisonNarrative
 from offerlens.validate import _inr
 
@@ -78,6 +81,7 @@ class ComparisonState(TypedDict, total=False):
     narrative: ComparisonNarrative | None
     issues: list[str]
     attempts: int
+    judged_out: list[str]  # points the judge removed, with its reason
     log: Annotated[list[str], operator.add]
 
 
@@ -86,6 +90,7 @@ class ComparisonResult(BaseModel):
     scores: ComparisonScores
     narrative: ComparisonNarrative | None
     number_issues: list[str]  # non-empty = explanation shown with a warning
+    judged_out: list[str] = []  # points set aside by the judge ("check these yourself")
     log: list[str]
 
 
@@ -216,10 +221,11 @@ def narrative_text(n: ComparisonNarrative) -> str:
     return "\n".join(parts)
 
 
-def build_messages(state: ComparisonState) -> list[BaseMessage]:
+def evidence_text(state: ComparisonState) -> str:
+    """Everything the writer was given: also what the judge checks the points against."""
     facts, scores = state["facts"], state["scores"]
     priorities = {DIMENSIONS[d][0]: w for d, w in scores.weights.items()}
-    payload = (
+    return (
         f"PRIORITIES (0 = don't care, 5 = most important):\n{priorities}\n\n"
         "FACTS:\n" + "\n".join(f.model_dump_json(exclude_none=True) for f in facts) + "\n\n"
         "MEANINGS:\n" + "\n".join(f"- {k}: {v}" for k, v in MONEY_LABELS.items()) + "\n\n"
@@ -227,7 +233,10 @@ def build_messages(state: ComparisonState) -> list[BaseMessage]:
         "LEADERS:\n" + "\n".join(f"- {s}" for s in leader_sentences(scores)) + "\n\n"
         "SCORES (0-100, relative to the other offers):\n" + scores.model_dump_json()
     )
-    msgs: list[BaseMessage] = [SystemMessage(SYSTEM_PROMPT), HumanMessage(payload)]
+
+
+def build_messages(state: ComparisonState) -> list[BaseMessage]:
+    msgs: list[BaseMessage] = [SystemMessage(SYSTEM_PROMPT), HumanMessage(evidence_text(state))]
     if state.get("issues"):
         prev = state.get("narrative")
         msgs.append(HumanMessage(
@@ -245,9 +254,43 @@ def default_narrate_fn() -> NarrateFn:
     return structured(ComparisonNarrative)
 
 
+def judge_narrative(narrative: ComparisonNarrative, evidence: str, judge_fn: JudgeFn
+                    ) -> tuple[ComparisonNarrative, list[str], str]:
+    """Each pro / con / negotiation point is checked against the evidence. no -> removed
+    (listed for the user to check), partly -> kept with the checker's note. Fails open."""
+    points = [(i, kind, point) for i, o in enumerate(narrative.offers)
+              for kind in ("pros", "cons", "negotiate") for point in getattr(o, kind)]
+    labels = {"pros": "pro", "cons": "con", "negotiate": "negotiation ask"}
+    statements = [f"{narrative.offers[i].name} {labels[k]}: {pt}" for i, k, pt in points]
+    checks = judge_statements(statements, evidence, judge_fn)
+    if checks is None:
+        return narrative, [], "Judge unavailable; points kept as is"
+    verdict = {c.text: c for c in checks}
+    offers = [o.model_copy(update={"pros": [], "cons": [], "negotiate": []})
+              for o in narrative.offers]
+    removed, counts = [], {"yes": 0, "partly": 0, "no": 0}
+    for (i, kind, point), stmt in zip(points, statements):
+        c = verdict.get(stmt)
+        if c is not None and c.verdict == "no":
+            counts["no"] += 1
+            removed.append(f"{stmt} ({c.reason})")
+            continue
+        if c is not None and c.verdict == "partly":
+            counts["partly"] += 1
+            point = f"{point} (Checker: {c.reason})"
+        else:
+            counts["yes"] += 1
+        getattr(offers[i], kind).append(point)
+    summary = ", ".join(f"{n} {k}" for k, n in counts.items() if n)
+    return narrative.model_copy(update={"offers": offers}), removed, f"Judge: {summary}"
+
+
 def build_comparison_graph(narrate_fn: NarrateFn | None = None, checkpointer=None,
-                           max_attempts: int = 2):
+                           max_attempts: int = 2,
+                           judge_fn: JudgeFn | None | Literal["auto"] = "auto"):
+    """judge_fn="auto": the judge runs only with the real writer model (tests pass fakes)."""
     fn = narrate_fn
+    judge = resolve_judge(judge_fn, real_model=narrate_fn is None)
 
     def interview(state: ComparisonState) -> ComparisonState:
         # Execution stops here until the caller resumes with the user's answers.
@@ -301,19 +344,28 @@ def build_comparison_graph(narrate_fn: NarrateFn | None = None, checkpointer=Non
 
     def route(state: ComparisonState) -> str:
         if not state.get("issues") or state["attempts"] >= max_attempts:
-            return "done"
+            return "judge"
         return "retry"
+
+    def judge_step(state: ComparisonState) -> ComparisonState:
+        narrative = state.get("narrative")
+        if judge is None or narrative is None:
+            return {"judged_out": []}
+        narrative, removed, log = judge_narrative(narrative, evidence_text(state), judge)
+        return {"narrative": narrative, "judged_out": removed, "log": [log]}
 
     g = StateGraph(ComparisonState)
     g.add_node("interview", interview)
     g.add_node("score", score)
     g.add_node("narrate", narrate)
     g.add_node("check", check)
+    g.add_node("judge", judge_step)
     g.add_edge(START, "interview")
     g.add_edge("interview", "score")
     g.add_edge("score", "narrate")
     g.add_edge("narrate", "check")
-    g.add_conditional_edges("check", route, {"retry": "narrate", "done": END})
+    g.add_conditional_edges("check", route, {"retry": "narrate", "judge": "judge"})
+    g.add_edge("judge", END)
     # interrupt() needs a checkpointer: that's where the paused state lives
     return g.compile(checkpointer=checkpointer or new_checkpointer())
 
@@ -353,5 +405,6 @@ def finish_comparison(graph, thread_id: str, answers: dict) -> ComparisonResult:
     out = graph.invoke(Command(resume={"weights": answers or {}}), _config(thread_id))
     return ComparisonResult(
         facts=out["facts"], scores=out["scores"], narrative=out.get("narrative"),
-        number_issues=out.get("issues", []), log=out.get("log", []),
+        number_issues=out.get("issues", []), judged_out=out.get("judged_out", []),
+        log=out.get("log", []),
     )

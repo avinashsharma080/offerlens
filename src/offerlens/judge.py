@@ -15,6 +15,7 @@ The judge fails OPEN: if its call errors or skips a claim, the findings are kept
 and the log says so. A broken judge must never hide a real red flag.
 """
 
+import re
 from collections.abc import Callable
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
@@ -110,3 +111,81 @@ def judge_findings(findings: list[Finding], doc: Document, judge_fn: JudgeFn) ->
             kept.append(f)
     summary = ", ".join(f"{n} {k}" for k, n in counts.items() if n)
     return JudgeResult(kept=kept + others, judged_out=out, log=[f"Judge: {summary}"])
+
+
+# ---------------------------------------------------------------- answers (chat, comparison)
+# Code already checks every rupee figure in these answers (grounding / number checks). What
+# code can't see is MEANING: "better on every dimension" when it's better on two, "no bond"
+# when the tool said there is one. The same narrow judge reads each statement next to the
+# evidence the writer had and answers yes / partly / no.
+
+ANSWER_PROMPT = """You check statements an assistant wrote for a user about their job offers,
+salary or payslip.
+
+You get the EVIDENCE the assistant had (tool results or facts) and numbered statements.
+Judge ONLY from the EVIDENCE:
+- yes: supported by the EVIDENCE; or general knowledge (e.g. what gratuity is) that doesn't
+  contradict it; or advice, a suggestion or a question for HR.
+- partly: the gist is supported but it overstates or generalises ("every", "always",
+  "much better", "guaranteed") or gets a detail wrong (who is better, a condition, a duration).
+- no: it contradicts the EVIDENCE, or states a specific fact about the user's offers, pay or
+  payslip that the EVIDENCE doesn't contain.
+Rupee figures were already checked by code; focus on meaning and direction.
+Return one verdict per statement id, each with a one-sentence reason."""
+
+MAX_EVIDENCE_CHARS = 16_000  # keeps the judge call small; tool results come first anyway
+SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9₹\"'(])")
+
+
+class StatementCheck(BaseModel):
+    text: str
+    verdict: str  # yes / partly / no
+    reason: str
+
+
+def split_statements(text: str, min_chars: int = 25) -> list[str]:
+    """Sentences and list items of an answer. Short fragments (headings, 'Sure!') are skipped:
+    they make no claim worth a judge's time."""
+    out = []
+    for line in text.splitlines():
+        line = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", line).strip().strip("*").strip()
+        for s in SENTENCE_END.split(line):
+            if len(s.strip()) >= min_chars:
+                out.append(s.strip())
+    return out
+
+
+def judge_statements(statements: list[str], evidence: str,
+                     judge_fn: JudgeFn) -> list[StatementCheck] | None:
+    """One verdict per statement, or None if the judge failed (callers then fail open)."""
+    if not statements:
+        return []
+    listed = "\n".join(f"[id {i}] {s}" for i, s in enumerate(statements))
+    msgs = [SystemMessage(ANSWER_PROMPT),
+            HumanMessage(f"EVIDENCE:\n{evidence[:MAX_EVIDENCE_CHARS]}\n\nSTATEMENTS:\n{listed}")]
+    try:
+        report = judge_fn(msgs)
+    except Exception:  # noqa: BLE001 - fail open
+        return None
+    verdicts = {v.id: v for v in report.verdicts}
+    return [StatementCheck(text=s, verdict=verdicts[i].verdict, reason=verdicts[i].reason)
+            for i, s in enumerate(statements) if i in verdicts]
+
+
+def resolve_judge(judge_fn, real_model: bool) -> JudgeFn | None:
+    """'auto' = the configured judge, but only when the main model is real too (tests pass fake
+    models and no judge, so they never call an API)."""
+    if judge_fn != "auto":
+        return judge_fn
+    from offerlens.config import get_settings
+
+    if not (real_model and get_settings().llm_judge):
+        return None
+    made: list[JudgeFn] = []
+
+    def lazy(messages: list[BaseMessage]) -> JudgeReport:  # model created on first use
+        if not made:
+            made.append(default_judge_fn())
+        return made[0](messages)
+
+    return lazy
