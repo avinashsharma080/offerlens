@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { api, type PayslipCheckResponse, type PayslipResult } from "../api";
 import { useMeta } from "../App";
 import { ErrorNote, useJob, Working } from "../components/Job";
 import { emptySource, isReady, SourcePicker, toForm } from "../components/SourcePicker";
-import { inr, MONTHS } from "../format";
+import { inr, lakh, MONTHS, parseInr } from "../format";
 import { usePersonal } from "../personal";
 
 const CURRENT = "current";
@@ -21,7 +21,9 @@ export function PayslipPage() {
   const [source, setSource] = useState(emptySource());
   const [offers, setOffers] = useState<string[]>([]);
   const [compareWith, setCompareWith] = useState(CURRENT);
-  const [currentCtc, setCurrentCtc] = useState(0);
+  const [currentCtc, setCurrentCtc] = useState(0); // the CTC the check uses
+  const [ctcDraft, setCtcDraft] = useState(""); // what's typed, applied on submit
+  const [checking, setChecking] = useState(false);
   const [check, setCheck] = useState<PayslipCheckResponse | null>(null);
   const [checkError, setCheckError] = useState<string | null>(null);
   const job = useJob<{ name: string; result: PayslipResult }>();
@@ -51,10 +53,23 @@ export function PayslipPage() {
   useEffect(() => {
     if (!p) return setCheck(null);
     setCheckError(null);
+    setChecking(true);
     api
       .checkPayslip(selected, compareWith, compareWith === CURRENT ? currentCtc || null : null, personal)
-      .then(setCheck, (e) => setCheckError(e.message));
+      .then(setCheck, (e) => setCheckError(e.message))
+      .finally(() => setChecking(false));
   }, [selected, compareWith, currentCtc, personal, p]);
+
+  const draftValue = parseInr(ctcDraft) ?? 0; // "16,17,000", "16.17 lakh", "20 LPA"...
+  const draftOk = draftValue > 0;
+  const applyCtc = (e: FormEvent) => {
+    e.preventDefault();
+    if (draftOk) setCurrentCtc(draftValue);
+  };
+  const clearCtc = () => {
+    setCtcDraft("");
+    setCurrentCtc(0);
+  };
 
   const read = async () => {
     const r = await job.run(() => api.readPayslip(toForm(source)));
@@ -152,18 +167,42 @@ export function PayslipPage() {
                   </span>
                 </label>
                 {compareWith === CURRENT && (
-                  <label>
-                    Your current yearly CTC <span className="hint">optional, from your latest revision letter</span>
-                    <input
-                      type="number"
-                      min={0}
-                      step={1000}
-                      value={currentCtc || ""}
-                      placeholder="e.g. 1617000"
-                      onChange={(e) => setCurrentCtc(Number(e.target.value) || 0)}
-                    />
-                    <span className="hint">Without it the bonus target is unknown, so tax is estimated without it.</span>
-                  </label>
+                  <form className="field" onSubmit={applyCtc}>
+                    <label htmlFor="current-ctc">
+                      Your current yearly CTC{" "}
+                      <span className="hint">optional, from your latest revision letter</span>
+                    </label>
+                    <div className="input-action">
+                      <input
+                        id="current-ctc"
+                        type="text"
+                        inputMode="numeric"
+                        value={ctcDraft}
+                        placeholder="e.g. 16,17,000 or 16.17 lakh"
+                        aria-describedby="ctc-status"
+                        aria-invalid={ctcDraft.trim() !== "" && !draftOk}
+                        onChange={(e) => setCtcDraft(e.target.value)}
+                      />
+                      <button type="submit" disabled={!draftOk || draftValue === currentCtc || checking}>
+                        {checking && currentCtc ? "Checking…" : "Use this CTC"}
+                      </button>
+                    </div>
+                    <span id="ctc-status" className="hint" aria-live="polite">
+                      {ctcDraft.trim() !== "" && !draftOk ? (
+                        <span className="mark-bad">Enter a yearly amount, like 16,17,000 or 16.17 lakh.</span>
+                      ) : currentCtc ? (
+                        <>
+                          <span className="mark-ok">
+                            Checking with {inr(currentCtc)} ({lakh(currentCtc)}) a year.
+                          </span>{" "}
+                          {draftOk && draftValue !== currentCtc && "Press the button to use the new amount. "}
+                          <button type="button" className="link" onClick={clearCtc}>Clear</button>
+                        </>
+                      ) : (
+                        "Without it the bonus target is unknown, so tax is estimated without it."
+                      )}
+                    </span>
+                  </form>
                 )}
               </div>
               <ErrorNote message={checkError} />

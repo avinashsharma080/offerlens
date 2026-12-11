@@ -14,6 +14,7 @@ The built React app (web/dist) is served at / when it exists, so one command run
 """
 
 import calendar
+import os
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -354,4 +355,8 @@ def main() -> None:
     from offerlens.tracing import setup_tracing
 
     print(setup_tracing())
-    uvicorn.run("offerlens.api.app:create_app", factory=True, host="127.0.0.1", port=8000)
+    # HOST/PORT let a host platform choose (e.g. HOST=0.0.0.0 in a container); local default
+    # stays private to this computer.
+    host = os.environ.get("HOST", "127.0.0.1")
+    port = int(os.environ.get("PORT", "8000"))
+    uvicorn.run("offerlens.api.app:create_app", factory=True, host=host, port=port)

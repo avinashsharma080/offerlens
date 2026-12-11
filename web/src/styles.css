@@ -1023,3 +1023,31 @@ pre.log {
 :root[data-theme="dark"] input[type="range"] {
   accent-color: #8796b8;
 }
+
+/* A labelled field built from parts (label + input with its own button) */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+}
+.field > label {
+  display: block;
+}
+.input-action {
+  display: flex;
+  gap: 8px;
+}
+.input-action input {
+  flex: 1;
+  min-width: 0;
+}
+.input-action button {
+  flex: none;
+}
+.field .hint {
+  font-size: var(--t-xs);
+}
+input[aria-invalid="true"] {
+  border-color: var(--red-pen);
+}

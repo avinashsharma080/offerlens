@@ -68,6 +68,66 @@ FastAPI (`src/offerlens/api/`) serves a JSON API and the built React app (`web/`
 - Design notes for the UI are in `web/DESIGN.md`. API tests use FastAPI's `TestClient` with
   fake services, so CI needs no key.
 
+## Deploying (optional)
+OfferLens is built to run on your own computer. If you want it online, read this first:
+
+> **There is no login.** Anyone who has the URL can use your AI key (and its daily quota),
+> and see and delete every saved offer and payslip result. Put it behind your host's access
+> control (password, private network, Cloudflare Access...) or keep it private to yourself.
+> Never deploy it with real salary documents for other people.
+
+What it needs from a host:
+- **One process, one worker.** Background jobs, the comparison's paused threads and chat
+  memory are kept in memory, so run a single instance (no autoscaling to 2+).
+- **A persistent disk** for `data/` (the SQLite file and the usage log), or results are lost
+  on every restart/redeploy. Point `STORE_PATH` / `USAGE_LOG_PATH` at it if it's mounted elsewhere.
+- **Secrets as environment variables**, not a committed `.env`: `LLM_PROVIDER`, `LLM_MODEL`,
+  the provider key (e.g. `GROQ_API_KEY`), optionally `JUDGE_MODEL` and the
+  `LLM_DAILY_*_LIMIT` caps (set them; they're what keeps a public URL from draining your quota).
+- `HOST=0.0.0.0` so the server accepts outside connections, and `PORT` if the host assigns one.
+
+**With Docker** (a starting point; not tested in CI). Save as `Dockerfile` in the repo root:
+```dockerfile
+# 1) build the React app
+FROM node:24-slim AS web
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+COPY web/ ./
+RUN npm run build
+
+# 2) Python app that serves the API and the built front end
+FROM python:3.12-slim
+WORKDIR /app
+COPY pyproject.toml README.md ./
+COPY src/ src/
+COPY samples/ samples/
+# -e: samples/ and web/dist are found next to the source, so install in place
+RUN pip install --no-cache-dir -e ".[groq,api]"
+COPY --from=web /web/dist web/dist
+ENV HOST=0.0.0.0 PORT=8000
+EXPOSE 8000
+VOLUME /app/data
+CMD ["offerlens-web"]
+```
+```bash
+docker build -t offerlens .
+docker run -p 8000:8000 -v offerlens-data:/app/data -e GROQ_API_KEY=... offerlens
+```
+Add `.venv`, `web/node_modules`, `data` and `.env` to a `.dockerignore` so they aren't copied
+into the image.
+
+**Without Docker** (a VM or any host that runs a start command):
+```bash
+pip install -e ".[groq,api]"      # -e: it finds samples/ and web/dist in this folder
+cd web && npm ci && npm run build && cd ..
+HOST=0.0.0.0 PORT=8000 offerlens-web
+```
+Behind a reverse proxy (nginx, Caddy) for HTTPS, keep `HOST=127.0.0.1` and proxy to it.
+
+Platforms that run a Dockerfile with a persistent volume (Render, Railway, Fly.io, a small
+VM) fit this app. Serverless hosts (Vercel/Netlify functions, Lambda) don't: they stop the
+process between requests, which loses the background jobs.
 
 ## Project layout
 ```

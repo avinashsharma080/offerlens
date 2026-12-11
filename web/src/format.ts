@@ -35,3 +35,17 @@ export const MONTHS = [
   "", "January", "February", "March", "April", "May", "June",
   "July", "August", "September", "October", "November", "December",
 ];
+
+/** A yearly amount as people type it: "16,17,000", "₹1617000", "16.17 lakh", "20L", "20 LPA",
+ *  "1.2 Cr". Returns rupees, or null if it isn't an amount. */
+export function parseInr(text: string): number | null {
+  const m = text
+    .toLowerCase()
+    .replace(/[₹,\s]|rs\.?|inr/g, "")
+    .match(/^(\d+(?:\.\d+)?)(lakhs?|lacs?|lpa|l|crores?|cr)?$/);
+  if (!m) return null;
+  const unit = m[2] ?? "";
+  const scale = unit.startsWith("c") ? 1e7 : unit ? 1e5 : 1;
+  const n = Math.round(Number(m[1]) * scale);
+  return n > 0 ? n : null;
+}
